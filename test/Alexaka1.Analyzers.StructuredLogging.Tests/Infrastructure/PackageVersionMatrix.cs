@@ -39,7 +39,7 @@ internal static class PackageVersionMatrix
     public const string ZLogger2 = "2.5.10";
 
     // renovate: datasource=nuget depName=ZLogger
-    public const string ZLoggerLatest = "2.5.10";
+    public const string ZLoggerLatest = "2.6.2";
 
     public static string[] Serilog => Unique(Serilog2, Serilog3, TestProjectVersion(SerilogId), SerilogLatest);
 
