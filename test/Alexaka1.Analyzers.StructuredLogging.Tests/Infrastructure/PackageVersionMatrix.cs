@@ -28,7 +28,7 @@ internal static class PackageVersionMatrix
     public const string NLog6 = "6.0.0";
 
     // renovate: datasource=nuget depName=NLog
-    public const string NLogLatest = "6.2.0";
+    public const string NLogLatest = "6.2.2";
 
     public const string Mel6 = "6.0.0";
     public const string Mel9 = "9.0.0";
