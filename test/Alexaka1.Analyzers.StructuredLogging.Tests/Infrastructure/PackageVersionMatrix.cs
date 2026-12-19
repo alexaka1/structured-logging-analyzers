@@ -22,7 +22,7 @@ internal static class PackageVersionMatrix
     public const string Serilog3 = "3.1.1";
 
     // renovate: datasource=nuget depName=Serilog
-    public const string SerilogLatest = "4.4.0";
+    public const string SerilogLatest = "4.4.2";
 
     public const string NLog4 = "4.7.15";
     public const string NLog6 = "6.0.0";
