@@ -34,7 +34,7 @@ internal static class PackageVersionMatrix
     public const string Mel9 = "9.0.0";
 
     // renovate: datasource=nuget depName=Microsoft.Extensions.Logging.Abstractions
-    public const string MelLatest = "10.0.16";
+    public const string MelLatest = "11.0.1";
 
     public const string ZLogger2 = "2.5.10";
 
