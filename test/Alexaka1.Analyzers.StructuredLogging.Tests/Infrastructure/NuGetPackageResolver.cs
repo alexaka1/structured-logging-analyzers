@@ -10,6 +10,8 @@ namespace Alexaka1.Analyzers.StructuredLogging.Tests.Infrastructure;
 
 internal static class NuGetPackageResolver
 {
+    private const string TargetFramework = "net11.0";
+
     private static readonly ConcurrentDictionary<string, object> RestoreLocks = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly ConcurrentDictionary<string, ImmutableArray<string>> AssemblyCache =
@@ -101,7 +103,8 @@ internal static class NuGetPackageResolver
 
     private static ImmutableArray<string> RestoreAndReadCompileAssemblies(string packageId, string version)
     {
-        var stubDir = Path.Combine(FindRepoRoot(), "artifacts", "package-refs", Sanitize(packageId), Sanitize(version));
+        var stubDir = Path.Combine(FindRepoRoot(), "artifacts", "package-refs", TargetFramework, Sanitize(packageId),
+            Sanitize(version));
         Directory.CreateDirectory(stubDir);
         var gate = RestoreLocks.GetOrAdd(stubDir, static _ => new object());
         lock (gate)
@@ -129,7 +132,9 @@ internal static class NuGetPackageResolver
         File.WriteAllText(csproj, $"""
                                    <Project Sdk="Microsoft.NET.Sdk">
                                      <PropertyGroup>
-                                       <TargetFramework>net10.0</TargetFramework>
+                                       <TargetFramework>{TargetFramework}</TargetFramework>
+                                       <!-- Keep logging assemblies even when the shared framework supplies them. -->
+                                       <RestoreEnablePackagePruning>false</RestoreEnablePackagePruning>
                                        <Nullable>enable</Nullable>
                                        <ImplicitUsings>disable</ImplicitUsings>
                                        <EnableDefaultItems>false</EnableDefaultItems>

@@ -40,7 +40,7 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
-            10.0.x
+            11.0.x
 
       - name: Test
         run: >
@@ -65,7 +65,7 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
-            10.0.x
+            11.0.x
 
       - name: Pack
         run: dotnet pack pack/Alexaka1.Analyzers.StructuredLogging/Package.csproj -c Release -o artifacts
@@ -80,8 +80,8 @@ jobs:
               -p:ErrorLog='dotnet-build-error.sarif%2cversion=2.1'
           }
 
-          build_sample samples/Net10Example/Net10Example.csproj
-          build_sample samples/Net10BlazorExample/Net10BlazorExample.csproj
+          build_sample samples/Net11Example/Net11Example.csproj
+          build_sample samples/Net11BlazorExample/Net11BlazorExample.csproj
           build_sample samples/NetStandard20Example/NetStandard20Example.csproj
           build_sample samples/Net472Example/Net472Example.csproj
 
@@ -114,8 +114,8 @@ jobs:
             ' "$sarif"
           }
 
-          assert_aasl samples/Net10Example/dotnet-build-error.sarif "$(cat samples/Net10Example/expected-diagnostics.json)"
-          assert_aasl samples/Net10BlazorExample/dotnet-build-error.sarif "$(cat samples/Net10BlazorExample/expected-diagnostics.json)"
+          assert_aasl samples/Net11Example/dotnet-build-error.sarif "$(cat samples/Net11Example/expected-diagnostics.json)"
+          assert_aasl samples/Net11BlazorExample/dotnet-build-error.sarif "$(cat samples/Net11BlazorExample/expected-diagnostics.json)"
           assert_aasl samples/NetStandard20Example/dotnet-build-error.sarif "$(cat samples/NetStandard20Example/expected-diagnostics.json)"
           assert_aasl samples/Net472Example/dotnet-build-error.sarif "$(cat samples/Net472Example/expected-diagnostics.json)"
 

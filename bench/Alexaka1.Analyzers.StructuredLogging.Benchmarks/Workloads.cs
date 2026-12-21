@@ -128,6 +128,11 @@ internal static class Workloads
                 }
             }
         }
+        else
+        {
+            // .NET 11 includes logging abstractions in the shared framework.
+            paths.Remove(typeof(Microsoft.Extensions.Logging.ILogger).Assembly.Location);
+        }
 
         return paths
             .Order(StringComparer.Ordinal)

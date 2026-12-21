@@ -69,15 +69,15 @@ only to that diagnostic and wins when set. The prefix-level key applies to
 each rule that has no valid rule-scoped value. Invalid values are ignored and
 fall through to the next level.
 
-Build and test:
+Use the .NET 11 SDK to build and test this repository.
 
 ```shell
 dotnet run --project test/Alexaka1.Analyzers.StructuredLogging.Tests/Alexaka1.Analyzers.StructuredLogging.Tests.csproj -c Release --no-launch-profile
 dotnet pack pack/Alexaka1.Analyzers.StructuredLogging/Package.csproj
 ```
 
-The production assemblies target `netstandard2.0` and analyze projects targeting
-`net10.0` (including Blazor `.razor` / `.razor.cs`), `netstandard2.0`, and
+The production assemblies target `netstandard2.0`. The sample projects cover
+`net11.0` (including Blazor `.razor` / `.razor.cs`), `netstandard2.0`, and
 SDK-style `net472`. The compile-time Roslyn API floor is 4.8.0 (Visual Studio
 2022 17.8); see [docs/ide-compiler-policy.md](docs/ide-compiler-policy.md).
 Allocation, telemetry, and concurrency gates are in

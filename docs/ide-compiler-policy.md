@@ -28,7 +28,7 @@ constructors that `AASL0004` inspects.
 
 Do not bump the compile-time API to 5.x unless Visual Studio 2022 17.8 is
 intentionally dropped. The analyzer is **forward-compatible** with newer
-compiler hosts: a 4.8-compiled analyzer loads under the .NET 10 SDK compiler
+compiler hosts: a 4.8-compiled analyzer loads under the .NET 11 SDK compiler
 and under Visual Studio 2026.
 
 ## Why this floor
@@ -56,11 +56,11 @@ or newer.
 |---|---|---|
 | Visual Studio 2022 | 17.8 | Matches the 4.8 API pin. |
 | Visual Studio 2026 | 18.0 | Newer Roslyn; analyzer stays on 4.8 APIs. |
-| `dotnet build` / `dotnet format` | SDK compiler that loads Roslyn 4.8+ | CI and samples use the .NET 10 SDK. |
+| `dotnet build` / `dotnet format` | SDK compiler that loads Roslyn 4.8+ | CI and samples use the .NET 11 SDK. |
 | Rider, C# Dev Kit, other Roslyn IDEs | Host Roslyn 4.8 or newer | Load this package as a NuGet analyzer. |
 
 Consumer **project** TFM is independent of the analyzer TFM. Samples cover
-`net10.0` (console and Blazor), `netstandard2.0`, and SDK-style `net472`.
+`net11.0` (console and Blazor), `netstandard2.0`, and SDK-style `net472`.
 Support for `net472` means `PackageReference`. `packages.config` install
 scripts are out of scope.
 
@@ -110,5 +110,5 @@ documented policy change in this file, not an automerge.
    upgrade.
 4. Rebuild samples on the new host SDK.
 
-The .NET 10 SDK samples are the **host** smoke test for a newer compiler,
+The .NET 11 SDK samples are the **host** smoke test for a newer compiler,
 not a reason to raise the compile-time API pin.
