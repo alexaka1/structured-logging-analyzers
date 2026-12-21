@@ -2,8 +2,11 @@ using System.Globalization;
 
 using BenchmarkDotNet.Columns;
 using BenchmarkDotNet.Configs;
+using BenchmarkDotNet.ConsoleArguments;
+using BenchmarkDotNet.ConsoleArguments.ListBenchmarks;
 using BenchmarkDotNet.Filters;
 using BenchmarkDotNet.Jobs;
+using BenchmarkDotNet.Loggers;
 using BenchmarkDotNet.Reports;
 using BenchmarkDotNet.Running;
 
@@ -102,11 +105,34 @@ public static class Program
             benchmarkArgs.AddRange(["--filter", "*"]);
         }
 
-        var summaries = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run([.. benchmarkArgs], config);
+        var delegatedArgs = benchmarkArgs.ToArray();
+        var summaries = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly)
+            .Run(delegatedArgs, config)
+            .ToArray();
+        if (summaries.Length == 0)
+        {
+            return IsInformationalBenchmarkCommand(delegatedArgs, config) ? 0 : 1;
+        }
+
         return summaries.Any(static summary =>
-            summary.HasCriticalValidationErrors || summary.Reports.Any(static r => !r.Success))
+            summary.HasCriticalValidationErrors ||
+            summary.Reports.Length == 0 ||
+            summary.Reports.Any(static r => !r.Success))
             ? 1
             : 0;
+    }
+
+    private static bool IsInformationalBenchmarkCommand(string[] args, IConfig config)
+    {
+        if (args.Length == 1 && args[0] is "--help" or "-h" or "--version")
+        {
+            return true;
+        }
+
+        var (isSuccess, _, options) = ConfigParser.Parse(args, NullLogger.Instance, config);
+        return isSuccess &&
+               options is not null &&
+               (options.PrintInformation || options.ListBenchmarkCaseMode != ListBenchmarkCaseMode.Disabled);
     }
 
     private static void PrintUsage()
