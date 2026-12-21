@@ -107,19 +107,10 @@ jobs:
           name: nuget-package
           path: artifacts
 
-      - name: Create changelog for release
-        id: changelog
-        run: |
-          set -euo pipefail
-          output_file="${RUNNER_TEMP}/changes.md"
-          ./build/extract-changelog.cs CHANGELOG.md "${output_file}"
-          echo "changes=${output_file}" >> "$GITHUB_OUTPUT"
-
       - name: Prepare release package
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           VERSION: ${{ needs.build.outputs.version }}
-          NOTES_FILE: ${{ steps.changelog.outputs.changes }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -155,11 +146,13 @@ jobs:
             echo "GitHub release ${tag} is already published; reusing it unchanged."
           else
             ./build/detect-duplicate-release.cs "${VERSION}" "${PACKAGE_NAME}"
+            gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="${tag}" --jq '.body' > "${RUNNER_TEMP}/generated.md"
+            ./build/extract-changelog.cs CHANGELOG.md "${RUNNER_TEMP}/generated.md" "${RUNNER_TEMP}/changes.md"
             gh release create "${tag}" \
               --draft \
               --title "${title}" \
-              --notes-file "${NOTES_FILE}" \
-              --generate-notes \
+              --notes-file "${RUNNER_TEMP}/changes.md" \
               "${extra_args[@]}" \
               "${files[@]}"
           fi

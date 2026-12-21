@@ -41,6 +41,59 @@ public sealed class PackageAndPerformanceTests
     }
 
     [Fact]
+    public void Release_notes_filter_only_generated_maintenance_entries()
+    {
+        using var temp = TemporaryDirectory.Create("sla-release-");
+        var changelog = Path.Combine(temp.DirectoryPath, "CHANGELOG.md");
+        var generated = Path.Combine(temp.DirectoryPath, "generated.md");
+        var notes = Path.Combine(temp.DirectoryPath, "notes.md");
+        const string current = """
+                               ## 1.0.0
+
+                               * docs: configure rule severity by @dev in https://github.com/org/repo/pull/1
+                               """;
+        File.WriteAllText(changelog, $"# Package\n\n{current}\n\n## 0.9.0\n\nOlder release.");
+        const string maintenance = """
+                                   ## What's Changed
+                                   * chore(deps): update SDK by @dev in https://github.com/org/repo/pull/2
+                                   * fix(ci, release): retry publish by @dev in https://github.com/org/repo/pull/3
+                                   """;
+        const string credits = """
+                               ## New Contributors
+                               * @dev made their first contribution in https://github.com/org/repo/pull/4
+
+                               **Full Changelog**: https://github.com/org/repo/compare/v0.9.0...v1.0.0
+                               """;
+        File.WriteAllText(generated, $"""
+                                      {maintenance}
+
+                                      ## Fixes
+                                      * fix(analyzer, ci): support raw strings by @dev in https://github.com/org/repo/pull/4
+                                      * Test: cover raw strings by @dev in https://github.com/org/repo/pull/5
+                                      * Improve diagnostics by @dev in https://github.com/org/repo/pull/6
+
+                                      {credits}
+                                      """.ReplaceLineEndings("\r\n"));
+
+        var command = $"run --file build/extract-changelog.cs -- \"{changelog}\" \"{generated}\" \"{notes}\"";
+        RunDotNet(command);
+
+        Assert.Equal($"""
+                      {current}
+
+                      ## Fixes
+                      * fix(analyzer, ci): support raw strings by @dev in https://github.com/org/repo/pull/4
+                      * Improve diagnostics by @dev in https://github.com/org/repo/pull/6
+
+                      {credits}
+                      """, File.ReadAllText(notes).TrimEnd(), ignoreLineEndingDifferences: true);
+
+        File.WriteAllText(generated, maintenance);
+        RunDotNet(command);
+        Assert.Equal(current, File.ReadAllText(notes).TrimEnd(), ignoreLineEndingDifferences: true);
+    }
+
+    [Fact]
     public void Packed_nupkg_has_analyzers_and_no_lib()
     {
         using var package = Pack();
