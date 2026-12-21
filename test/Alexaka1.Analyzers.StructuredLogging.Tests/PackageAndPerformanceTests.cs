@@ -445,6 +445,19 @@ public sealed class PackageAndPerformanceTests
                                 new MoveExceptionArgumentCodeFixProvider(),
                                 references);
 
+                            await VerifySpanOverloadAndNoFixAsync(
+                                "using System;\nusing NLog;\nclass C { static bool Try(out Exception ex) { ex = new Exception(); return true; } void M(Logger logger) { Exception ex; logger.Info(\"{A} {B} {C} {Error}\", Try(out ex), 2, 3, ex); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(\"{A} {B} {C} \" + \"\"\"{Error}\"\"\", 1, 2, 3, ex); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(ex, \"{A} {B} {C} \" + \"\", 1, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
                             static ImmutableArray<MetadataReference> CreateReferences()
                             {
                                 var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

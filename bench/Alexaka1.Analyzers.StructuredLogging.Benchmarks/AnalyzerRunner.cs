@@ -20,12 +20,14 @@ internal static class AnalyzerRunner
     /// always runs <c>Compilation.GetDiagnostics</c>, so binding is paid even by an analyzer that
     /// registers no actions, exactly as in a real build.
     /// </summary>
-    public static Task<ImmutableArray<Diagnostic>> BuildAsync(Workload workload,
-        ImmutableArray<DiagnosticAnalyzer> analyzers)
+    public static Task<ImmutableArray<Diagnostic>> BuildAsync(
+        Workload workload,
+        ImmutableArray<DiagnosticAnalyzer> analyzers,
+        Action<Exception, DiagnosticAnalyzer, Diagnostic>? onAnalyzerException = null)
     {
         var options = new CompilationWithAnalyzersOptions(
             workload.Options,
-            onAnalyzerException: null,
+            onAnalyzerException: onAnalyzerException,
             concurrentAnalysis: true,
             logAnalyzerExecutionTime: false);
         return workload.CreateCompilation()
@@ -43,11 +45,12 @@ internal static class AnalyzerRunner
     public static Task<ImmutableArray<Diagnostic>> AnalyzeDocumentAsync(
         Compilation projectCompilation,
         Workload workload,
-        ImmutableArray<DiagnosticAnalyzer> analyzers)
+        ImmutableArray<DiagnosticAnalyzer> analyzers,
+        Action<Exception, DiagnosticAnalyzer, Diagnostic>? onAnalyzerException = null)
     {
         var options = new CompilationWithAnalyzersOptions(
             workload.Options,
-            onAnalyzerException: null,
+            onAnalyzerException: onAnalyzerException,
             concurrentAnalysis: false,
             logAnalyzerExecutionTime: false);
         var compilationWithAnalyzers = projectCompilation.WithAnalyzers(analyzers, options);
@@ -65,11 +68,12 @@ internal static class AnalyzerRunner
         Compilation compilation,
         Workload workload,
         DiagnosticAnalyzer analyzer,
-        bool documentOnly)
+        bool documentOnly,
+        Action<Exception, DiagnosticAnalyzer, Diagnostic>? onAnalyzerException = null)
     {
         var options = new CompilationWithAnalyzersOptions(
             workload.Options,
-            onAnalyzerException: null,
+            onAnalyzerException: onAnalyzerException,
             concurrentAnalysis: false,
             logAnalyzerExecutionTime: true);
         var compilationWithAnalyzers = compilation.WithAnalyzers([analyzer], options);

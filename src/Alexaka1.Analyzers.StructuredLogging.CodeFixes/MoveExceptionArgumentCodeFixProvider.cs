@@ -154,20 +154,23 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        if (ReferencesLocalDeclaredInPrecedingArguments(
+        if (CrossesConflictingLocalAccess(
                 model,
                 invocation,
                 template.Value.Argument,
-                exceptionArgument,
-                cancellationToken))
+                exceptionArgument))
         {
             return null;
         }
 
         var moved = MoveException(invocation, template.Value.Argument, exceptionArgument);
-        return moved is null
-            ? null
-            : new FixCandidate(invocation, method, template.Value, exceptionArgument, moved);
+        if (moved is null ||
+            !BindsToExceptionOverload(model, invocation, moved, classifier, known))
+        {
+            return null;
+        }
+
+        return new FixCandidate(invocation, method, template.Value, exceptionArgument, moved);
     }
 
     private static async Task<Document> RemoveHoleAsync(
@@ -228,14 +231,13 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         var hole = parsed.Properties[holeIndex];
-        var span = TryGetHoleRemovalSpan(root, map, hole);
-        if (span is null)
+        if (!TryGetHoleRemovalChange(root, map, hole, out var change))
         {
             return document;
         }
 
         var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
-        return document.WithText(text.WithChanges(new TextChange(span.Value, string.Empty)));
+        return document.WithText(text.WithChanges(change));
     }
 
     private static InvocationExpressionSyntax? MoveException(
@@ -421,56 +423,101 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
     private static int HoleIndexForException(
         List<BoundTemplateArgument> arguments,
         BoundTemplateArgument template,
-        ArgumentSyntax exceptionArgument)
-    {
-        var index = 0;
-        for (var i = 0; i < arguments.Count; i++)
-        {
-            if (arguments[i].Ordinal <= template.Ordinal)
-            {
-                continue;
-            }
+        ArgumentSyntax exceptionArgument) =>
+        PropertyArgumentMapper.IndexOfArgument(arguments, template, exceptionArgument);
 
-            if (arguments[i].Argument == exceptionArgument)
-            {
-                return index;
-            }
-
-            index++;
-        }
-
-        return -1;
-    }
-
-    private static TextSpan? TryGetHoleRemovalSpan(SyntaxNode root, TemplateSourceMap map, PropertyHole hole)
+    private static bool TryGetHoleRemovalChange(
+        SyntaxNode root,
+        TemplateSourceMap map,
+        PropertyHole hole,
+        out TextChange change)
     {
         var holeSpan = map.TryGetSpan(hole.StartIndex, hole.Length);
         if (holeSpan is null || !IsWithinSingleToken(root, holeSpan.Value))
         {
-            return null;
+            change = default;
+            return false;
         }
 
         var template = map.Value;
+        var chosenSpan = holeSpan.Value;
         if (hole.StartIndex > 0 && char.IsWhiteSpace(template[hole.StartIndex - 1]))
         {
             var withLeading = map.TryGetSpan(hole.StartIndex - 1, hole.Length + 1);
             if (withLeading is not null && IsWithinSingleToken(root, withLeading.Value))
             {
-                return withLeading;
+                chosenSpan = withLeading.Value;
             }
         }
-
-        if (hole.StartIndex + hole.Length < template.Length &&
-            char.IsWhiteSpace(template[hole.StartIndex + hole.Length]))
+        else if (hole.StartIndex + hole.Length < template.Length &&
+                 char.IsWhiteSpace(template[hole.StartIndex + hole.Length]))
         {
             var withTrailing = map.TryGetSpan(hole.StartIndex, hole.Length + 1);
             if (withTrailing is not null && IsWithinSingleToken(root, withTrailing.Value))
             {
-                return withTrailing;
+                chosenSpan = withTrailing.Value;
             }
         }
 
-        return holeSpan;
+        return TryBuildTokenEdit(root, chosenSpan, out change) ||
+               (chosenSpan != holeSpan.Value && TryBuildTokenEdit(root, holeSpan.Value, out change));
+    }
+
+    private static bool TryBuildTokenEdit(SyntaxNode root, TextSpan span, out TextChange change)
+    {
+        var token = root.FindToken(span.Start);
+        if (!token.Span.Contains(span))
+        {
+            change = default;
+            return false;
+        }
+
+        if (token.IsKind(SyntaxKind.InterpolatedStringTextToken))
+        {
+            change = new TextChange(span, string.Empty);
+            return true;
+        }
+
+        var relativeStart = span.Start - token.SpanStart;
+        var editedText = token.Text.Remove(relativeStart, span.Length);
+
+        // Removing the full contents of a single-line raw string (e.g. `"""{Error}"""`)
+        // joins the delimiters into invalid `""""""` (CS8997); replace with `""`.
+        if (token.IsKind(SyntaxKind.SingleLineRawStringLiteralToken) && IsAllQuotes(editedText))
+        {
+            change = new TextChange(token.Span, "\"\"");
+            return true;
+        }
+
+        var reparsed = SyntaxFactory.ParseToken(editedText);
+        if (reparsed.ContainsDiagnostics ||
+            reparsed.Span.Length != editedText.Length ||
+            !reparsed.IsKind(token.Kind()))
+        {
+            change = default;
+            return false;
+        }
+
+        change = new TextChange(span, string.Empty);
+        return true;
+    }
+
+    private static bool IsAllQuotes(string text)
+    {
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '"')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsWithinSingleToken(SyntaxNode root, TextSpan span)
@@ -514,7 +561,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         {
             if (!hasMap ||
                 !map.AllowRewrite ||
-                TryGetHoleRemovalSpan(root, map, parsed.Properties[holeIndex]) is null)
+                !TryGetHoleRemovalChange(root, map, parsed.Properties[holeIndex], out _))
             {
                 return false;
             }
@@ -552,11 +599,12 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return true;
         }
 
-        // Mixed templates are treated as named, but removing the last named hole turns
-        // the template all-positional; ensure remaining positional indices stay valid.
-        var hasRemaining = false;
+        // Mixed templates bind by occurrence order, so removing the last named hole turns
+        // the template all-positional (bound by numeric index). Only allow the move if every
+        // remaining hole's numeric index equals its new post-removal occurrence ordinal.
+        var newOrdinal = 0;
         var allRemainingPositional = true;
-        var invalidRemainingPositional = false;
+        var matchesNewOrdinals = true;
         for (var i = 0; i < parsed.Properties.Length; i++)
         {
             if (i == holeIndex)
@@ -564,28 +612,28 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 continue;
             }
 
-            hasRemaining = true;
             if (!parsed.Properties[i].TryGetPositionalIndex(out var index))
             {
                 allRemainingPositional = false;
                 break;
             }
 
-            if (index >= holeIndex)
+            if (index != newOrdinal)
             {
-                invalidRemainingPositional = true;
+                matchesNewOrdinals = false;
             }
+
+            newOrdinal++;
         }
 
-        return !(hasRemaining && allRemainingPositional && invalidRemainingPositional);
+        return !(newOrdinal > 0 && allRemainingPositional && !matchesNewOrdinals);
     }
 
-    private static bool ReferencesLocalDeclaredInPrecedingArguments(
+    private static bool CrossesConflictingLocalAccess(
         SemanticModel model,
         InvocationExpressionSyntax invocation,
         ArgumentSyntax templateArgument,
-        ArgumentSyntax exceptionArgument,
-        CancellationToken cancellationToken)
+        ArgumentSyntax exceptionArgument)
     {
         var arguments = invocation.ArgumentList.Arguments;
         var templateIndex = arguments.IndexOf(templateArgument);
@@ -595,30 +643,137 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        HashSet<ISymbol>? declaredLocals = null;
-        for (var i = templateIndex; i < exceptionIndex; i++)
+        var exceptionFlow = model.AnalyzeDataFlow(exceptionArgument.Expression);
+        if (exceptionFlow is null || !exceptionFlow.Succeeded)
         {
-            foreach (var designation in arguments[i].Expression.DescendantNodesAndSelf()
-                         .OfType<SingleVariableDesignationSyntax>())
-            {
-                var symbol = model.GetDeclaredSymbol(designation, cancellationToken);
-                if (symbol is ILocalSymbol)
-                {
-                    (declaredLocals ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default)).Add(symbol);
-                }
-            }
+            return true;
         }
 
-        if (declaredLocals is null)
+        HashSet<ISymbol>? readByException = null;
+        foreach (var symbol in exceptionFlow.ReadInside)
+        {
+            (readByException ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default)).Add(symbol);
+        }
+
+        foreach (var symbol in exceptionFlow.CapturedInside)
+        {
+            (readByException ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default)).Add(symbol);
+        }
+
+        HashSet<ISymbol>? writtenByException = null;
+        foreach (var symbol in exceptionFlow.WrittenInside)
+        {
+            (writtenByException ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default)).Add(symbol);
+        }
+
+        if (readByException is null && writtenByException is null)
         {
             return false;
         }
 
-        foreach (var identifier in exceptionArgument.Expression.DescendantNodesAndSelf()
-                     .OfType<IdentifierNameSyntax>())
+        for (var i = templateIndex; i < exceptionIndex; i++)
         {
-            var symbol = model.GetSymbolInfo(identifier, cancellationToken).Symbol;
-            if (symbol is not null && declaredLocals.Contains(symbol))
+            var argFlow = model.AnalyzeDataFlow(arguments[i].Expression);
+            if (argFlow is null || !argFlow.Succeeded)
+            {
+                return true;
+            }
+
+            if (readByException is not null)
+            {
+                foreach (var symbol in argFlow.VariablesDeclared)
+                {
+                    if (readByException.Contains(symbol))
+                    {
+                        return true;
+                    }
+                }
+
+                foreach (var symbol in argFlow.WrittenInside)
+                {
+                    if (readByException.Contains(symbol))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            if (writtenByException is not null)
+            {
+                foreach (var symbol in argFlow.ReadInside)
+                {
+                    if (writtenByException.Contains(symbol))
+                    {
+                        return true;
+                    }
+                }
+
+                foreach (var symbol in argFlow.WrittenInside)
+                {
+                    if (writtenByException.Contains(symbol))
+                    {
+                        return true;
+                    }
+                }
+
+                foreach (var symbol in argFlow.CapturedInside)
+                {
+                    if (writtenByException.Contains(symbol))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool BindsToExceptionOverload(
+        SemanticModel model,
+        InvocationExpressionSyntax originalInvocation,
+        InvocationExpressionSyntax movedInvocation,
+        LoggingInvocationClassifier classifier,
+        KnownSymbols known)
+    {
+        var speculative = model.GetSpeculativeSymbolInfo(
+            originalInvocation.SpanStart,
+            movedInvocation,
+            SpeculativeBindingOption.BindAsExpression);
+        if (speculative.Symbol is not IMethodSymbol movedMethod)
+        {
+            return false;
+        }
+
+        var templateParameterName = classifier.GetTemplateParameterName(movedMethod);
+        if (templateParameterName is null)
+        {
+            return false;
+        }
+
+        var templateOrdinal = -1;
+        foreach (var parameter in movedMethod.Parameters)
+        {
+            if (parameter.Name == templateParameterName)
+            {
+                templateOrdinal = parameter.Ordinal;
+                break;
+            }
+        }
+
+        if (templateOrdinal <= 0)
+        {
+            return false;
+        }
+
+        foreach (var parameter in movedMethod.Parameters)
+        {
+            if (parameter.Ordinal >= templateOrdinal)
+            {
+                break;
+            }
+
+            if (LoggerMessageParameterMapper.IsException(parameter.Type, known))
             {
                 return true;
             }

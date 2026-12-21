@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 
@@ -39,8 +40,10 @@ internal static class Verifier
             var workload = Workloads.Create(name);
             AssertCompiles(workload);
 
-            var build = await AnalyzerRunner.BuildAsync(workload, [current]).ConfigureAwait(false);
-            AssertNoAnalyzerFailures(name, "Current build", build);
+            var build = await RunCheckedAsync(
+                name,
+                "Current build",
+                onException => AnalyzerRunner.BuildAsync(workload, [current], onException)).ConfigureAwait(false);
 
             var buildKeys = Keys(build);
             if (workload.ExpectsDiagnostics != (buildKeys.Length > 0))
@@ -55,9 +58,11 @@ internal static class Verifier
             }
 
             var projectCompilation = workload.CreateCompilation();
-            var documentDiagnostics = await AnalyzerRunner.AnalyzeDocumentAsync(projectCompilation, workload, [current])
-                .ConfigureAwait(false);
-            AssertNoAnalyzerFailures(name, "Current document", documentDiagnostics);
+            var documentDiagnostics = await RunCheckedAsync(
+                name,
+                "Current document",
+                onException => AnalyzerRunner.AnalyzeDocumentAsync(projectCompilation, workload, [current],
+                    onException)).ConfigureAwait(false);
             var documentKeys = Keys(documentDiagnostics);
             var expectedDocumentKeys = buildKeys
                 .Where(key => key.Contains($":{workload.Document.FilePath}:", StringComparison.Ordinal)).ToArray();
@@ -67,15 +72,29 @@ internal static class Verifier
                     $"{name}: document analysis reported {documentKeys.Length} diagnostics, the build reported {expectedDocumentKeys.Length} in that document.");
             }
 
-            var (currentTelemetryDiagnostics, currentTelemetry) = await AnalyzerRunner
-                .MeasureAsync(workload.CreateCompilation(), workload, current, documentOnly: false)
-                .ConfigureAwait(false);
-            AssertNoAnalyzerFailures(name, "Current telemetry", currentTelemetryDiagnostics);
+            var currentTelemetry = await MeasureCheckedAsync(
+                name,
+                "Current telemetry",
+                workload.CreateCompilation(),
+                workload,
+                current,
+                documentOnly: false).ConfigureAwait(false);
             AssertShape(name, "Current", currentTelemetry, workload.ExpectedSyntaxNodeActions);
-            var (noOpTelemetryDiagnostics, noOpTelemetry) = await AnalyzerRunner
-                .MeasureAsync(workload.CreateCompilation(), workload, new NoOp4Analyzer(), documentOnly: false)
-                .ConfigureAwait(false);
-            AssertNoAnalyzerFailures(name, "NoOp4 telemetry", noOpTelemetryDiagnostics);
+            _ = await MeasureCheckedAsync(
+                name,
+                "Current document telemetry",
+                projectCompilation,
+                workload,
+                current,
+                documentOnly: true).ConfigureAwait(false);
+
+            var noOpTelemetry = await MeasureCheckedAsync(
+                name,
+                "NoOp4 telemetry",
+                workload.CreateCompilation(),
+                workload,
+                new NoOp4Analyzer(),
+                documentOnly: false).ConfigureAwait(false);
             AssertShape(name, "NoOp4", noOpTelemetry, 4);
 
             await AssertNoCacheHitsAsync(workload, projectCompilation).ConfigureAwait(false);
@@ -83,18 +102,40 @@ internal static class Verifier
             var parity = "";
             if (baseline is not null)
             {
-                var (baselineTelemetryDiagnostics, baselineTelemetry) = await AnalyzerRunner
-                    .MeasureAsync(workload.CreateCompilation(), workload, baseline, documentOnly: false)
-                    .ConfigureAwait(false);
-                AssertNoAnalyzerFailures(name, "Baseline telemetry", baselineTelemetryDiagnostics);
+                var baselineTelemetry = await MeasureCheckedAsync(
+                    name,
+                    "Baseline telemetry",
+                    workload.CreateCompilation(),
+                    workload,
+                    baseline,
+                    documentOnly: false).ConfigureAwait(false);
                 AssertShape(name, "Baseline", baselineTelemetry, workload.ExpectedSyntaxNodeActions);
-                var baselineBuild = await AnalyzerRunner.BuildAsync(workload, [baseline]).ConfigureAwait(false);
-                AssertNoAnalyzerFailures(name, "Baseline build", baselineBuild);
-                var baselineDocument = await AnalyzerRunner
-                    .AnalyzeDocumentAsync(projectCompilation, workload, [baseline])
-                    .ConfigureAwait(false);
-                AssertNoAnalyzerFailures(name, "Baseline document", baselineDocument);
+                _ = await MeasureCheckedAsync(
+                    name,
+                    "Baseline document telemetry",
+                    projectCompilation,
+                    workload,
+                    baseline,
+                    documentOnly: true).ConfigureAwait(false);
+                var baselineBuild = await RunCheckedAsync(
+                    name,
+                    "Baseline build",
+                    onException => AnalyzerRunner.BuildAsync(workload, [baseline], onException)).ConfigureAwait(false);
+                var baselineDocument = await RunCheckedAsync(
+                    name,
+                    "Baseline document",
+                    onException => AnalyzerRunner.AnalyzeDocumentAsync(projectCompilation, workload, [baseline],
+                        onException)).ConfigureAwait(false);
                 var baselineKeys = Keys(baselineBuild);
+                var baselineDocumentKeys = Keys(baselineDocument);
+                var expectedBaselineDocumentKeys = baselineKeys
+                    .Where(key => key.Contains($":{workload.Document.FilePath}:", StringComparison.Ordinal)).ToArray();
+                if (!baselineDocumentKeys.SequenceEqual(expectedBaselineDocumentKeys))
+                {
+                    throw new InvalidOperationException(
+                        $"{name}: baseline document analysis reported {baselineDocumentKeys.Length} diagnostics, the build reported {expectedBaselineDocumentKeys.Length} in that document.");
+                }
+
                 // A behavior change between the two builds is not a measurement error, but the
                 // comparison then includes different work, so surface it.
                 parity = baselineKeys.SequenceEqual(buildKeys)
@@ -188,11 +229,47 @@ internal static class Verifier
         }
     }
 
+    internal static async Task<ImmutableArray<Diagnostic>> RunCheckedAsync(
+        string workload,
+        string label,
+        Func<Action<Exception, DiagnosticAnalyzer, Diagnostic>, Task<ImmutableArray<Diagnostic>>> run)
+    {
+        var exceptions = new ConcurrentQueue<Exception>();
+        var diagnostics = await run((exception, _, _) => exceptions.Enqueue(exception)).ConfigureAwait(false);
+        AssertNoAnalyzerFailures(workload, label, diagnostics, exceptions);
+        return diagnostics;
+    }
+
+    internal static async Task<AnalyzerTelemetryInfo> MeasureCheckedAsync(
+        string workload,
+        string label,
+        Compilation compilation,
+        Workload workloadData,
+        DiagnosticAnalyzer analyzer,
+        bool documentOnly)
+    {
+        var exceptions = new ConcurrentQueue<Exception>();
+        var (diagnostics, telemetry) = await AnalyzerRunner
+            .MeasureAsync(compilation, workloadData, analyzer, documentOnly,
+                (exception, _, _) => exceptions.Enqueue(exception))
+            .ConfigureAwait(false);
+        AssertNoAnalyzerFailures(workload, label, diagnostics, exceptions);
+        return telemetry;
+    }
+
     internal static void AssertNoAnalyzerFailures(
         string workload,
         string label,
-        ImmutableArray<Diagnostic> diagnostics)
+        ImmutableArray<Diagnostic> diagnostics,
+        ConcurrentQueue<Exception>? exceptions = null)
     {
+        if (exceptions is not null && exceptions.TryDequeue(out var thrown))
+        {
+            throw new InvalidOperationException(
+                $"{workload} ({label}): analyzer threw {thrown.GetType().Name}: {thrown.Message}",
+                thrown);
+        }
+
         if (diagnostics.FirstOrDefault(static d => d.Id == "AD0001") is { } crash)
         {
             throw new InvalidOperationException(

@@ -57,6 +57,23 @@ internal static class PropertyArgumentMapper
         return result;
     }
 
+    public static int IndexOfArgument(
+        IReadOnlyList<BoundTemplateArgument> arguments,
+        BoundTemplateArgument template,
+        ArgumentSyntax targetArgument)
+    {
+        var later = CollectLaterArguments(arguments, template);
+        for (var i = 0; i < later.Count; i++)
+        {
+            if (later[i].Argument == targetArgument)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
     private static List<BoundTemplateArgument> CollectLaterArguments(
         IReadOnlyList<BoundTemplateArgument> arguments,
         BoundTemplateArgument template)

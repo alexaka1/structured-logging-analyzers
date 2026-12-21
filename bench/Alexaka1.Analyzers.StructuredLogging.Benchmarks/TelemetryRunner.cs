@@ -47,10 +47,10 @@ internal static class TelemetryRunner
                         // Compilation mode starts from a new compilation like a build; document mode
                         // reuses the project compilation like an IDE snapshot.
                         var compilation = documentOnly ? projectCompilation : workload.CreateCompilation();
-                        var (diagnostics, telemetry) = await AnalyzerRunner
-                            .MeasureAsync(compilation, workload, analyzers[index].Analyzer, documentOnly)
+                        var telemetry = await Verifier
+                            .MeasureCheckedAsync(name, analyzers[index].Name, compilation, workload,
+                                analyzers[index].Analyzer, documentOnly)
                             .ConfigureAwait(false);
-                        Verifier.AssertNoAnalyzerFailures(name, analyzers[index].Name, diagnostics);
                         if (i >= 0)
                         {
                             samples[index][i] = telemetry.ExecutionTime.TotalMilliseconds;
