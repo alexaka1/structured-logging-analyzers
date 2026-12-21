@@ -1,5 +1,11 @@
 # Alexaka1.Analyzers.StructuredLogging
 
+## 0.1.1
+
+### Patch Changes
+
+- [#197](https://github.com/alexaka1/structured-logging-analyzers/pull/197) [`67310ce`](https://github.com/alexaka1/structured-logging-analyzers/commit/67310ce40208efe0d9276e2893644b6a6874aa48) Thanks [@alexaka1](https://github.com/alexaka1)! - Speed up live analysis and build execution across large projects, `[LoggerMessage]` declarations, and logging-heavy methods by filtering unrelated syntax before querying Roslyn semantics and avoiding redundant allocations on clean code. Also expand `params ReadOnlySpan<object?>` arguments on concrete NLog 6 `Logger` template-first and exception-first overloads so aligned rules such as `AASL0001`, `AASL0002`, and `AASL0005` report on expanded span calls under modern Roslyn hosts, recognize parenthesized and null-suppressed (`!`) fixed arguments consistently across positional and named/reordered calls (which can now report `AASL0005` and template diagnostics on previously skipped calls), and run `[LoggerMessage]` analysis even when multiple referenced assemblies define both `ILogger` and `LoggerMessageAttribute` (for example via an `extern alias`, which can now report `AASL0009` and `AASL0011`). `AASL0008` now withholds individual renames for reordered, repeated, or skipped positional indices, and `AASL0005` withholds exception moves that would invalidate remaining positional holes, leave an unremovable aligned hole in a constant template, fail overload resolution, or cross a conflicting local write/declaration.
+
 ## 0.1.0
 
 ### Minor Changes
