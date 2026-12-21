@@ -16,6 +16,11 @@ internal static class PropertyNaming
             return ToSemanticConventions(propertyName);
         }
 
+        if (IsAlreadyFormatted(propertyName, style))
+        {
+            return propertyName;
+        }
+
         var words = SplitWords(propertyName);
         if (words.Count == 0)
         {
@@ -148,6 +153,94 @@ internal static class PropertyNaming
 
         return !lastWasDelimiter;
     }
+
+    private static bool IsAlreadyFormatted(string name, PropertyNamingStyle style)
+    {
+        switch (style)
+        {
+            case PropertyNamingStyle.PascalCase:
+                return IsAlreadyPascalOrCamel(name, upperFirst: true);
+            case PropertyNamingStyle.CamelCase:
+                return IsAlreadyPascalOrCamel(name, upperFirst: false);
+            case PropertyNamingStyle.SnakeCase:
+                return IsAlreadySeparatedLower(name, '_');
+            case PropertyNamingStyle.ElasticNaming:
+                return IsAlreadySeparatedLower(name, '.');
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsAlreadyPascalOrCamel(string name, bool upperFirst)
+    {
+        var first = name[0];
+        if (upperFirst ? !IsAsciiUpperLetter(first) : !IsAsciiLowerLetter(first))
+        {
+            return false;
+        }
+
+        var prevUpper = upperFirst;
+        for (var i = 1; i < name.Length; i++)
+        {
+            var c = name[i];
+            if (IsAsciiLowerLetter(c) || IsAsciiDigit(c))
+            {
+                prevUpper = false;
+                continue;
+            }
+
+            if (IsAsciiUpperLetter(c))
+            {
+                if (prevUpper)
+                {
+                    return false;
+                }
+
+                prevUpper = true;
+                continue;
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsAlreadySeparatedLower(string name, char separator)
+    {
+        if (!IsAsciiLowerLetter(name[0]) && !IsAsciiDigit(name[0]))
+        {
+            return false;
+        }
+
+        var lastWasSeparator = false;
+        for (var i = 1; i < name.Length; i++)
+        {
+            var c = name[i];
+            if (c == separator)
+            {
+                if (lastWasSeparator)
+                {
+                    return false;
+                }
+
+                lastWasSeparator = true;
+                continue;
+            }
+
+            if (IsAsciiLowerLetter(c) || IsAsciiDigit(c))
+            {
+                lastWasSeparator = false;
+                continue;
+            }
+
+            return false;
+        }
+
+        return !lastWasSeparator;
+    }
+
+    private static bool IsAsciiUpperLetter(char c) => (uint)(c - 'A') <= 'Z' - 'A';
 
     private static bool IsAsciiLowerLetter(char c) => (uint)(c - 'a') <= 'z' - 'a';
 

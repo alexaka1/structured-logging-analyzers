@@ -9,6 +9,20 @@ internal static class PropertyArgumentMapper
         BoundTemplateArgument template,
         int holeCount)
     {
+        if (holeCount == 0)
+        {
+            return Array.Empty<ExpressionSyntax?>();
+        }
+
+        if (holeCount == 1 &&
+            arguments.Count == 2 &&
+            arguments[0].Ordinal == template.Ordinal &&
+            arguments[1].Ordinal > template.Ordinal &&
+            !(arguments[1].Parameter.IsParams && !arguments[1].ExpandedParamsElement))
+        {
+            return new ExpressionSyntax?[] { arguments[1].Expression };
+        }
+
         var later = CollectLaterArguments(arguments, template);
         var result = new ExpressionSyntax?[holeCount];
         for (var i = 0; i < holeCount; i++)

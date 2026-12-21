@@ -18,6 +18,8 @@ internal static class MessageTemplateParser
             return ParsedTemplate.Empty;
         }
 
+        var hasFirst = false;
+        PropertyHole firstHole = default;
         List<PropertyHole>? holes = null;
         var index = 0;
         while (index < template.Length)
@@ -30,7 +32,21 @@ internal static class MessageTemplateParser
 
             if (TryReadHole(template, open, out var hole, out var consumedThrough))
             {
-                (holes ??= new List<PropertyHole>()).Add(hole);
+                if (!hasFirst)
+                {
+                    firstHole = hole;
+                    hasFirst = true;
+                }
+                else
+                {
+                    if (holes is null)
+                    {
+                        holes = new List<PropertyHole>(4) { firstHole };
+                    }
+
+                    holes.Add(hole);
+                }
+
                 index = consumedThrough;
                 continue;
             }
@@ -42,7 +58,20 @@ internal static class MessageTemplateParser
             index = nested >= 0 && nested < consumedThrough ? nested : consumedThrough;
         }
 
-        return holes is null ? ParsedTemplate.Empty : Classify(holes);
+        if (!hasFirst)
+        {
+            return ParsedTemplate.Empty;
+        }
+
+        if (holes is null)
+        {
+            var single = new[] { firstHole };
+            return firstHole.IsPositional
+                ? new ParsedTemplate(single, namedProperties: null, positionalProperties: single, isMixed: false)
+                : new ParsedTemplate(single, namedProperties: single, positionalProperties: null, isMixed: false);
+        }
+
+        return Classify(holes);
     }
 
     private static int FindUnescapedOpenBrace(string template, int start)
@@ -77,62 +106,73 @@ internal static class MessageTemplateParser
     private static bool TryReadHole(string template, int open, out PropertyHole hole, out int next)
     {
         hole = default;
-        var scan = open + 1;
-        while (scan < template.Length && template[scan] != '}')
+        var scan = template.IndexOf('}', open + 1);
+        if (scan < 0)
         {
-            scan++;
-        }
-
-        if (scan >= template.Length || template[scan] != '}')
-        {
-            next = scan;
+            next = template.Length;
             return false;
         }
 
         next = scan + 1;
-        var raw = template.Substring(open, next - open);
-        var interior = raw.Substring(1, raw.Length - 2);
-        if (interior.Length == 0)
+        var interiorStart = open + 1;
+        var interiorLength = scan - interiorStart;
+        if (interiorLength == 0)
         {
             return false;
         }
 
-        if (!TrySplitInterior(interior, out var nameAndHint, out var alignment, out var format))
+        if (!TrySplitInterior(
+                template,
+                interiorStart,
+                scan,
+                out var nameEnd,
+                out var alignmentStart,
+                out var alignmentLength,
+                out var formatStart,
+                out var formatLength))
         {
             return false;
         }
 
         var destructuring = DestructuringKind.Default;
-        var name = nameAndHint;
-        if (name.Length > 0 && TryReadDestructuring(name[0], out destructuring))
+        var nameStart = interiorStart;
+        if (nameStart < nameEnd && TryReadDestructuring(template[nameStart], out destructuring))
         {
-            name = name.Substring(1);
+            nameStart++;
         }
 
-        if (name.Length == 0)
+        var nameLength = nameEnd - nameStart;
+        if (nameLength == 0)
         {
             return false;
         }
 
-        for (var i = 0; i < name.Length; i++)
+        var allAsciiDigits = true;
+        for (var i = nameStart; i < nameEnd; i++)
         {
-            if (!IsNameChar(name[i]))
+            var ch = template[i];
+            if (ch < '0' || ch > '9')
             {
-                return false;
+                allAsciiDigits = false;
+                if (!IsNameChar(ch))
+                {
+                    return false;
+                }
             }
         }
 
-        if (alignment != null)
+        if (alignmentLength > 0)
         {
-            var digitStart = alignment.Length > 0 && alignment[0] == '-' ? 1 : 0;
-            if (digitStart == alignment.Length)
+            var digitStart = template[alignmentStart] == '-' ? alignmentStart + 1 : alignmentStart;
+            var alignmentEnd = alignmentStart + alignmentLength;
+            if (digitStart == alignmentEnd)
             {
                 return false;
             }
 
-            for (var i = digitStart; i < alignment.Length; i++)
+            for (var i = digitStart; i < alignmentEnd; i++)
             {
-                var ch = alignment[i];
+                var ch = template[i];
                 if (ch < '0' || ch > '9')
                 {
                     return false;
@@ -140,15 +180,19 @@ internal static class MessageTemplateParser
             }
         }
 
-        var positional = int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out var position) &&
+        var name = template.Substring(nameStart, nameLength);
+        var raw = template.Substring(open, next - open);
+        var alignment = alignmentLength > 0 ? template.Substring(alignmentStart, alignmentLength) : null;
+        var format = formatLength > 0 ? template.Substring(formatStart, formatLength) : null;
+        var positional = allAsciiDigits &&
+                         int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out var position) &&
                          position >= 0;
-        var nameOffsetInRaw = 1 + (destructuring == DestructuringKind.Default ? 0 : 1);
         hole = new PropertyHole(
             name,
             raw,
             open,
-            open + nameOffsetInRaw,
-            name.Length,
+            nameStart,
+            nameLength,
             destructuring,
             format,
             alignment,
@@ -156,49 +200,74 @@ internal static class MessageTemplateParser
         return true;
     }
 
-    private static bool TrySplitInterior(string interior, out string nameAndHint, out string? alignment,
-        out string? format)
+    private static bool TrySplitInterior(
+        string template,
+        int start,
+        int end,
+        out int nameEnd,
+        out int alignmentStart,
+        out int alignmentLength,
+        out int formatStart,
+        out int formatLength)
     {
-        var colon = interior.IndexOf(':');
-        var comma = interior.IndexOf(',');
-        if (colon < 0 && comma < 0)
+        var colon = -1;
+        var comma = -1;
+        for (var i = start; i < end; i++)
         {
-            nameAndHint = interior;
-            alignment = null;
-            format = null;
-            return true;
-        }
-
-        if (comma < 0 || (colon >= 0 && comma > colon))
-        {
-            nameAndHint = interior.Substring(0, colon);
-            format = colon == interior.Length - 1 ? null : interior.Substring(colon + 1);
-            alignment = null;
-            return true;
-        }
-
-        nameAndHint = interior.Substring(0, comma);
-        if (colon < 0)
-        {
-            if (comma == interior.Length - 1)
+            var c = template[i];
+            if (c == ':')
             {
-                alignment = format = null;
-                return false;
+                colon = i;
+                break;
             }
 
-            format = null;
-            alignment = interior.Substring(comma + 1);
+            if (c == ',' && comma < 0)
+            {
+                comma = i;
+            }
+        }
+
+        if (colon < 0 && comma < 0)
+        {
+            nameEnd = end;
+            alignmentStart = 0;
+            alignmentLength = 0;
+            formatStart = 0;
+            formatLength = 0;
             return true;
         }
 
-        if (comma == colon - 1)
+        if (comma < 0)
         {
-            alignment = format = null;
+            nameEnd = colon;
+            alignmentStart = 0;
+            alignmentLength = 0;
+            formatStart = colon + 1;
+            formatLength = end - formatStart;
+            return true;
+        }
+
+        nameEnd = comma;
+        if (colon < 0)
+        {
+            alignmentStart = comma + 1;
+            alignmentLength = end - alignmentStart;
+            formatStart = 0;
+            formatLength = 0;
+            return alignmentLength > 0;
+        }
+
+        alignmentStart = comma + 1;
+        alignmentLength = colon - alignmentStart;
+        if (alignmentLength <= 0)
+        {
+            formatStart = 0;
+            formatLength = 0;
             return false;
         }
 
-        alignment = interior.Substring(comma + 1, colon - comma - 1);
-        format = colon == interior.Length - 1 ? null : interior.Substring(colon + 1);
+        formatStart = colon + 1;
+        formatLength = end - formatStart;
         return true;
     }
 

@@ -46,6 +46,89 @@ internal static class LoggerMessageAttributeReader
         return false;
     }
 
+    public static bool TryFindAttributeForDeclaration(
+        IMethodSymbol method,
+        MethodDeclarationSyntax methodDecl,
+        KnownSymbols known,
+        out AttributeData attributeData)
+    {
+        foreach (var attribute in method.GetAttributes())
+        {
+            if (!LoggerMessageParameterMapper.IsLoggerMessageAttribute(attribute.AttributeClass, known))
+            {
+                continue;
+            }
+
+            var syntaxRef = attribute.ApplicationSyntaxReference;
+            if (syntaxRef is null)
+            {
+                continue;
+            }
+
+            if (syntaxRef.SyntaxTree != methodDecl.SyntaxTree ||
+                !methodDecl.Span.Contains(syntaxRef.Span.Start))
+            {
+                attributeData = null!;
+                return false;
+            }
+
+            attributeData = attribute;
+            return true;
+        }
+
+        attributeData = null!;
+        return false;
+    }
+
+    public static bool TryReadConstantMessage(AttributeData attribute, out string? message)
+    {
+        foreach (var named in attribute.NamedArguments)
+        {
+            if (named.Key == "Message")
+            {
+                message = named.Value.Value as string;
+                return true;
+            }
+        }
+
+        var ctor = attribute.AttributeConstructor;
+        if (ctor is null)
+        {
+            message = null;
+            return false;
+        }
+
+        var parameters = ctor.Parameters;
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            if (string.Equals(parameters[i].Name, "message", StringComparison.OrdinalIgnoreCase))
+            {
+                message = i < attribute.ConstructorArguments.Length
+                    ? attribute.ConstructorArguments[i].Value as string
+                    : null;
+                return true;
+            }
+        }
+
+        message = null;
+        return true;
+    }
+
+    public static bool TryCreateTemplate(
+        AttributeData attribute,
+        CancellationToken cancellationToken,
+        out LoggerMessageTemplate template)
+    {
+        if (attribute.ApplicationSyntaxReference?.GetSyntax(cancellationToken) is not AttributeSyntax syntax)
+        {
+            template = default;
+            return false;
+        }
+
+        template = new LoggerMessageTemplate(syntax, FindMessageExpression(attribute, syntax));
+        return true;
+    }
+
     private static ExpressionSyntax? FindMessageExpression(AttributeData data, AttributeSyntax syntax)
     {
         if (syntax.ArgumentList is null)

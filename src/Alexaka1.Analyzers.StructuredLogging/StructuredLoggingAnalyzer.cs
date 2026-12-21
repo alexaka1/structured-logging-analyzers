@@ -45,6 +45,9 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         var identifierTokensByType = new ConcurrentDictionary<INamedTypeSymbol,
             ImmutableDictionary<string, ImmutableArray<SyntaxToken>>>(SymbolEqualityComparer.Default);
         var semanticModels = new ConcurrentDictionary<SyntaxTree, SemanticModel>();
+        var usingAliases = known.HasMicrosoftLogging || known.HasGenericMicrosoftLogger
+            ? new UsingAliasCache(context.Compilation)
+            : null;
 
         if (known.HasAnyLoggingLibrary)
         {
@@ -78,7 +81,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                         settingsCache,
                         constTemplateExclusivity,
                         identifierTokensByType,
-                        semanticModels);
+                        semanticModels,
+                        usingAliases!);
                 },
                 SyntaxKind.MethodDeclaration);
         }
@@ -93,7 +97,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                         return;
                     }
 
-                    AnalyzeConstructor(ctx, classifier);
+                    AnalyzeConstructor(ctx, classifier, usingAliases!);
                 },
                 SyntaxKind.ConstructorDeclaration);
 
@@ -105,7 +109,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                         return;
                     }
 
-                    AnalyzeTypePrimaryConstructor(ctx, classifier);
+                    AnalyzeTypePrimaryConstructor(ctx, classifier, usingAliases!);
                 },
                 SyntaxKind.ClassDeclaration,
                 SyntaxKind.StructDeclaration,
@@ -119,7 +123,10 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         ConcurrentDictionary<SyntaxTree, bool> generatedTrees,
         Func<SyntaxTree, bool> generatedTreeDetector)
     {
-        return generatedTrees.GetOrAdd(context.Node.SyntaxTree, generatedTreeDetector);
+        var tree = context.Node.SyntaxTree;
+        return generatedTrees.TryGetValue(tree, out var isGenerated)
+            ? isGenerated
+            : generatedTrees.GetOrAdd(tree, generatedTreeDetector);
     }
 
     private static AnalyzerSettings GetSettings(
@@ -127,7 +134,13 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         AnalyzerOptions options,
         ConcurrentDictionary<SyntaxTree, AnalyzerSettings> cache)
     {
-        return cache.GetOrAdd(tree, t => AnalyzerSettings.From(options.AnalyzerConfigOptionsProvider, t));
+        if (cache.TryGetValue(tree, out var cached))
+        {
+            return cached;
+        }
+
+        var settings = AnalyzerSettings.From(options.AnalyzerConfigOptionsProvider, tree);
+        return cache.GetOrAdd(tree, settings);
     }
 
     private static void ReportGeneratedLoggingSemanticConventions(
@@ -166,8 +179,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     {
         var invocation = (InvocationExpressionSyntax)context.Node;
         var typeArguments = GetTypeArgumentList(invocation);
-        if (invocation.ArgumentList.Arguments.Count == 0 &&
-            (typeArguments is null || typeArguments.Arguments.Count == 0))
+        if (!SyntaxFilters.CouldBeLoggingInvocation(invocation, typeArguments))
         {
             return;
         }
@@ -183,8 +195,6 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var settings = GetSettings(invocation.SyntaxTree, context.Options, settingsCache);
-
         if (classifier.IsSerilogForContext(method))
         {
             AnalyzeForContext(context, invocation);
@@ -192,7 +202,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
 
         if (LoggingInvocationClassifier.IsSerilogPushProperty(method))
         {
-            AnalyzePushProperty(context, invocation, method, settings, regexCache);
+            var pushSettings = GetSettings(invocation.SyntaxTree, context.Options, settingsCache);
+            AnalyzePushProperty(context, invocation, method, pushSettings, regexCache);
         }
 
         BoundTemplateArgument? templateOpt = null;
@@ -294,6 +305,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
 
         var parsed = MessageTemplateParser.Parse(map.Value);
         var allowDestructuring = classifier.SupportsDestructuringOperator(method);
+        var settings = GetSettings(invocation.SyntaxTree, context.Options, settingsCache);
         AnalyzeTemplateRules(context, template, arguments, parsed, map, settings, regexCache,
             allowDestructuring);
         TemplateStyleRules.AnalyzeTrailingPeriod(
@@ -336,7 +348,9 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         }
 
         var named = parsed.NamedProperties;
-        var argumentExpressions = PropertyArgumentMapper.ArgumentsForNamedHoles(arguments, template, named.Length);
+        var argumentExpressions = allowDestructuring || named.Length > 1
+            ? PropertyArgumentMapper.ArgumentsForNamedHoles(arguments, template, named.Length)
+            : null;
 
         TemplateStyleRules.AnalyzeNamed(
             context,
@@ -349,7 +363,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             argumentExpressions,
             uniquifyDuplicates: true);
 
-        if (allowDestructuring)
+        if (allowDestructuring && argumentExpressions is not null)
         {
             AnalyzeAnonymousAndComplex(context, argumentExpressions, named, map);
         }
@@ -363,7 +377,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         ConcurrentDictionary<ISymbol, bool> constTemplateExclusivity,
         ConcurrentDictionary<INamedTypeSymbol,
             ImmutableDictionary<string, ImmutableArray<SyntaxToken>>> identifierTokensByType,
-        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels)
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
+        UsingAliasCache usingAliases)
     {
         if (known.LoggerMessageAttribute is null && known.Logger is null)
         {
@@ -376,31 +391,51 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var method = context.SemanticModel.GetDeclaredSymbol(methodDecl, context.CancellationToken);
+        var aliases = usingAliases.GetAliases(methodDecl.SyntaxTree, context.CancellationToken);
+        if (!SyntaxFilters.HasPotentialLoggerMessageAttribute(methodDecl.AttributeLists, aliases))
+        {
+            return;
+        }
+
+        var method = context.ContainingSymbol as IMethodSymbol
+                     ?? context.SemanticModel.GetDeclaredSymbol(methodDecl, context.CancellationToken);
         if (method is null)
         {
             return;
         }
 
-        if (!LoggerMessageAttributeReader.TryGet(method, known, context.CancellationToken, out var template))
-        {
-            return;
-        }
-
-        if (template.Attribute.SyntaxTree != methodDecl.SyntaxTree ||
-            !methodDecl.Span.Contains(template.Attribute.SpanStart))
+        if (!LoggerMessageAttributeReader.TryFindAttributeForDeclaration(method, methodDecl, known, out var attribute))
         {
             return;
         }
 
         var settings = GetSettings(methodDecl.SyntaxTree, context.Options, settingsCache);
+        ParsedTemplate? preParsed = null;
+        if (!methodDecl.ContainsDiagnostics &&
+            LoggerMessageAttributeReader.TryReadConstantMessage(attribute, out var constantMessage))
+        {
+            if (constantMessage is null)
+            {
+                return;
+            }
+
+            preParsed = MessageTemplateParser.Parse(constantMessage);
+            if (!NeedsLoggerMessageDiagnostics(constantMessage, preParsed, settings, regexCache))
+            {
+                return;
+            }
+        }
+
+        if (!LoggerMessageAttributeReader.TryCreateTemplate(attribute, context.CancellationToken, out var template))
+        {
+            return;
+        }
 
         if (template.Expression is not null && template.Expression.ContainsDiagnostics)
         {
             return;
         }
 
-        var parameters = LoggerMessageParameterMapper.Classify(method, known);
         var source = ConstTemplateMapper.Resolve(
             context.SemanticModel,
             template.Expression,
@@ -415,13 +450,11 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var parsed = MessageTemplateParser.Parse(source.Map.Value);
-
-        bool Skip(PropertyHole hole) =>
-            LoggerMessageParameterMapper.IsSpecialPlaceholder(parameters, hole.PropertyName);
+        var parsed = preParsed ?? MessageTemplateParser.Parse(source.Map.Value);
 
         if (parsed.PositionalProperties != null)
         {
+            var parameters = LoggerMessageParameterMapper.Classify(method, known, includeTemplateParameters: true);
             TemplateStyleRules.AnalyzePositional(
                 context,
                 source.Map,
@@ -429,11 +462,16 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 parameters.TemplateParameters,
                 argumentExpressions: null,
                 settings,
-                source.AllowRewrite);
+                source.ResolveAllowRewrite(context.CancellationToken));
         }
 
         if (parsed.NamedProperties != null)
         {
+            var parameters = LoggerMessageParameterMapper.Classify(method, known, includeTemplateParameters: false);
+
+            bool Skip(PropertyHole hole) =>
+                LoggerMessageParameterMapper.IsSpecialPlaceholder(parameters, hole.PropertyName);
+
             ReportGeneratedLoggingSemanticConventions(
                 context, settings, template.Attribute.Name.GetLocation(), parsed.NamedProperties, parameters);
             TemplateStyleRules.AnalyzeNamed(
@@ -443,7 +481,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 settings,
                 regexCache,
                 Skip,
-                source.AllowRewrite);
+                allowRewrite: !source.IsAllowRewritePending && source.ResolveAllowRewrite(context.CancellationToken),
+                lazyRewriteSource: source.IsAllowRewritePending ? source : null);
         }
 
         if (source.Expression is not null)
@@ -453,9 +492,79 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 context.SemanticModel,
                 source.Expression,
                 source.Map,
-                source.AllowRewrite,
-                context.CancellationToken);
+                allowRewrite: !source.IsAllowRewritePending && source.ResolveAllowRewrite(context.CancellationToken),
+                context.CancellationToken,
+                lazyRewriteSource: source.IsAllowRewritePending ? source : null);
         }
+    }
+
+    private static bool NeedsLoggerMessageDiagnostics(
+        string message,
+        ParsedTemplate parsed,
+        AnalyzerSettings settings,
+        RegexCache regexCache)
+    {
+        if (message.Length > 0 && message[message.Length - 1] == '.')
+        {
+            return true;
+        }
+
+        if (parsed.PositionalProperties != null)
+        {
+            return true;
+        }
+
+        var named = parsed.NamedProperties;
+        if (named is null || named.Length == 0)
+        {
+            return false;
+        }
+
+        if (named.Length > 1)
+        {
+            for (var i = 0; i < named.Length; i++)
+            {
+                var name = named[i].PropertyName;
+                for (var j = i + 1; j < named.Length; j++)
+                {
+                    if (name == named[j].PropertyName)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        var style = settings.GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
+        var checkSemConv = style == PropertyNamingStyle.SemanticConventions;
+        for (var i = 0; i < named.Length; i++)
+        {
+            var name = named[i].PropertyName;
+            if (string.IsNullOrEmpty(name))
+            {
+                continue;
+            }
+
+            if (checkSemConv &&
+                PropertyNaming.Suggest(name, PropertyNamingStyle.SemanticConventions).IndexOf('.') >= 0)
+            {
+                return true;
+            }
+
+            if (settings.IsIgnored(name, regexCache, DiagnosticIds.InconsistentTemplatePropertyNaming))
+            {
+                continue;
+            }
+
+            var suggested = PropertyNaming.Suggest(name, style);
+            if (!string.Equals(suggested, name, StringComparison.Ordinal) &&
+                !ExpressionPropertyName.IsPositionalName(suggested))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static void AnalyzeAnonymousAndComplex(
@@ -481,6 +590,11 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             var descriptor = Descriptors.AnonymousObjectMustBeDestructured;
             if (expression is not AnonymousObjectCreationExpressionSyntax)
             {
+                if (SyntaxFilters.IsSimpleLiteralThatCannotBeExceptionOrComplex(expression))
+                {
+                    continue;
+                }
+
                 var type = context.SemanticModel.GetTypeInfo(expression, context.CancellationToken).Type;
                 if (!TypeClassifier.NeedsDestructuring(type))
                 {
@@ -542,13 +656,18 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     {
         foreach (var argument in arguments)
         {
-            var type = context.SemanticModel.GetTypeInfo(argument.Expression, context.CancellationToken).Type;
-            if (type is null || !IsOrDerivedFrom(type, exceptionType))
+            if (argument.Ordinal <= template.Ordinal)
             {
                 continue;
             }
 
-            if (argument.Ordinal <= template.Ordinal)
+            if (SyntaxFilters.IsSimpleLiteralThatCannotBeExceptionOrComplex(argument.Expression))
+            {
+                continue;
+            }
+
+            var type = context.SemanticModel.GetTypeInfo(argument.Expression, context.CancellationToken).Type;
+            if (type is null || !IsOrDerivedFrom(type, exceptionType))
             {
                 continue;
             }
@@ -714,41 +833,59 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             invocation.GetLocation()));
     }
 
-    private static void AnalyzeConstructor(SyntaxNodeAnalysisContext context, LoggingInvocationClassifier classifier)
+    private static void AnalyzeConstructor(
+        SyntaxNodeAnalysisContext context,
+        LoggingInvocationClassifier classifier,
+        UsingAliasCache usingAliases)
     {
         var constructor = (ConstructorDeclarationSyntax)context.Node;
-        var containing = context.SemanticModel.GetDeclaredSymbol(constructor, context.CancellationToken)
-            ?.ContainingType;
-        AnalyzeLoggerParameters(context, constructor.ParameterList, containing, classifier);
-    }
-
-    private static void AnalyzeTypePrimaryConstructor(SyntaxNodeAnalysisContext context,
-        LoggingInvocationClassifier classifier)
-    {
-        var typeDecl = (TypeDeclarationSyntax)context.Node;
-        if (typeDecl.ParameterList is null)
+        if (constructor.ParameterList.Parameters.Count == 0)
         {
             return;
         }
 
-        var containing = context.SemanticModel.GetDeclaredSymbol(typeDecl, context.CancellationToken);
-        AnalyzeLoggerParameters(context, typeDecl.ParameterList, containing, classifier);
+        AnalyzeLoggerParameters(
+            context,
+            constructor.ParameterList,
+            isConstructor: true,
+            classifier,
+            usingAliases);
+    }
+
+    private static void AnalyzeTypePrimaryConstructor(
+        SyntaxNodeAnalysisContext context,
+        LoggingInvocationClassifier classifier,
+        UsingAliasCache usingAliases)
+    {
+        var typeDecl = (TypeDeclarationSyntax)context.Node;
+        if (typeDecl.ParameterList is null || typeDecl.ParameterList.Parameters.Count == 0)
+        {
+            return;
+        }
+
+        AnalyzeLoggerParameters(
+            context,
+            typeDecl.ParameterList,
+            isConstructor: false,
+            classifier,
+            usingAliases);
     }
 
     private static void AnalyzeLoggerParameters(
         SyntaxNodeAnalysisContext context,
         ParameterListSyntax parameterList,
-        INamedTypeSymbol? containing,
-        LoggingInvocationClassifier classifier)
+        bool isConstructor,
+        LoggingInvocationClassifier classifier,
+        UsingAliasCache usingAliases)
     {
-        if (containing is null)
-        {
-            return;
-        }
+        var aliases = usingAliases.GetAliases(parameterList.SyntaxTree, context.CancellationToken);
+        INamedTypeSymbol? containing = null;
+        var resolvedContaining = false;
 
         foreach (var parameter in parameterList.Parameters)
         {
-            if (parameter.Type is null)
+            if (parameter.Type is null ||
+                !SyntaxFilters.CouldBeGenericLoggerParameter(parameter.Type, aliases))
             {
                 continue;
             }
@@ -758,6 +895,23 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 typeArgument is null || typeArgument.TypeKind == TypeKind.Error)
             {
                 continue;
+            }
+
+            if (!resolvedContaining)
+            {
+                containing = isConstructor
+                    ? context.ContainingSymbol?.ContainingType
+                      ?? context.SemanticModel.GetDeclaredSymbol(context.Node, context.CancellationToken)
+                          ?.ContainingType
+                    : context.ContainingSymbol as INamedTypeSymbol
+                      ?? context.SemanticModel.GetDeclaredSymbol(context.Node, context.CancellationToken)
+                          as INamedTypeSymbol;
+                resolvedContaining = true;
+            }
+
+            if (containing is null)
+            {
+                return;
             }
 
             if (SymbolEqualityComparer.Default.Equals(containing, typeArgument.OriginalDefinition) ||
@@ -775,6 +929,11 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     private static bool IsCompileTimeConstant(SemanticModel model, ExpressionSyntax expression,
         CancellationToken cancellationToken)
     {
+        if (expression is LiteralExpressionSyntax literal && literal.IsKind(SyntaxKind.StringLiteralExpression))
+        {
+            return true;
+        }
+
         var constant = model.GetConstantValue(expression, cancellationToken);
         return constant.HasValue && constant.Value is string;
     }

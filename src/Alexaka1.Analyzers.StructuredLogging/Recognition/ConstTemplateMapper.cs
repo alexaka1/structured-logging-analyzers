@@ -8,18 +8,76 @@ namespace Alexaka1.Analyzers.StructuredLogging.Recognition;
 
 internal readonly struct ResolvedTemplateSource
 {
+    private readonly SemanticModel? _model;
+    private readonly ISymbol? _constSymbol;
+    private readonly ISymbol? _loggingMethod;
+    private readonly ConcurrentDictionary<ISymbol, bool>? _exclusivityCache;
+
+    private readonly ConcurrentDictionary<INamedTypeSymbol,
+        ImmutableDictionary<string, ImmutableArray<SyntaxToken>>>? _identifierTokensByType;
+
+    private readonly ConcurrentDictionary<SyntaxTree, SemanticModel>? _semanticModels;
+    private readonly bool _knownAllowRewrite;
+
     public ResolvedTemplateSource(TemplateSourceMap? map, ExpressionSyntax? expression, bool allowRewrite)
     {
         Map = map;
         Expression = expression;
-        AllowRewrite = allowRewrite;
+        _knownAllowRewrite = allowRewrite;
+        _model = null;
+        _constSymbol = null;
+        _loggingMethod = null;
+        _exclusivityCache = null;
+        _identifierTokensByType = null;
+        _semanticModels = null;
+    }
+
+    internal ResolvedTemplateSource(
+        TemplateSourceMap map,
+        ExpressionSyntax expression,
+        SemanticModel model,
+        ISymbol constSymbol,
+        ISymbol loggingMethod,
+        ConcurrentDictionary<ISymbol, bool> exclusivityCache,
+        ConcurrentDictionary<INamedTypeSymbol,
+            ImmutableDictionary<string, ImmutableArray<SyntaxToken>>> identifierTokensByType,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels)
+    {
+        Map = map;
+        Expression = expression;
+        _knownAllowRewrite = false;
+        _model = model;
+        _constSymbol = constSymbol;
+        _loggingMethod = loggingMethod;
+        _exclusivityCache = exclusivityCache;
+        _identifierTokensByType = identifierTokensByType;
+        _semanticModels = semanticModels;
     }
 
     public TemplateSourceMap? Map { get; }
 
     public ExpressionSyntax? Expression { get; }
 
-    public bool AllowRewrite { get; }
+    public bool IsAllowRewritePending => _constSymbol is not null;
+
+    public bool ResolveAllowRewrite(CancellationToken cancellationToken)
+    {
+        if (_constSymbol is null)
+        {
+            return _knownAllowRewrite;
+        }
+
+        return Map is not null &&
+               Map.AllowRewrite &&
+               ConstTemplateMapper.ResolveExclusivity(
+                   _model!,
+                   _constSymbol,
+                   _loggingMethod!,
+                   _exclusivityCache!,
+                   _identifierTokensByType!,
+                   _semanticModels!,
+                   cancellationToken);
+    }
 }
 
 internal static class ConstTemplateMapper
@@ -59,6 +117,11 @@ internal static class ConstTemplateMapper
             return ResolveUnmappedConstant(model, expression, cancellationToken);
         }
 
+        if (!constMap.AllowRewrite)
+        {
+            return new ResolvedTemplateSource(constMap, literal, allowRewrite: false);
+        }
+
         var containingType = constSymbol.ContainingType;
         if (containingType is null ||
             !SymbolEqualityComparer.Default.Equals(containingType, loggingMethod.ContainingType))
@@ -71,6 +134,32 @@ internal static class ConstTemplateMapper
             return new ResolvedTemplateSource(constMap, literal, allowRewrite: false);
         }
 
+        if (exclusivityCache.TryGetValue(constSymbol, out var exclusive))
+        {
+            return new ResolvedTemplateSource(constMap, literal, exclusive);
+        }
+
+        return new ResolvedTemplateSource(
+            constMap,
+            literal,
+            model,
+            constSymbol,
+            loggingMethod,
+            exclusivityCache,
+            identifierTokensByType,
+            semanticModels);
+    }
+
+    internal static bool ResolveExclusivity(
+        SemanticModel model,
+        ISymbol constSymbol,
+        ISymbol loggingMethod,
+        ConcurrentDictionary<ISymbol, bool> exclusivityCache,
+        ConcurrentDictionary<INamedTypeSymbol,
+            ImmutableDictionary<string, ImmutableArray<SyntaxToken>>> identifierTokensByType,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
+        CancellationToken cancellationToken)
+    {
         if (!exclusivityCache.TryGetValue(constSymbol, out var exclusive))
         {
             exclusive = IsExclusiveToMethod(
@@ -83,7 +172,7 @@ internal static class ConstTemplateMapper
             exclusivityCache.TryAdd(constSymbol, exclusive);
         }
 
-        return new ResolvedTemplateSource(constMap, literal, exclusive && constMap.AllowRewrite);
+        return exclusive;
     }
 
     private static ResolvedTemplateSource ResolveUnmappedConstant(

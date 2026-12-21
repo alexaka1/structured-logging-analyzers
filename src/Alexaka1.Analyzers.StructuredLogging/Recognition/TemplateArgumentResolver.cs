@@ -88,7 +88,93 @@ internal static class TemplateArgumentResolver
         IMethodSymbol method,
         CancellationToken cancellationToken)
     {
-        var results = new List<BoundTemplateArgument>(invocation.ArgumentList.Arguments.Count);
+        var arguments = invocation.ArgumentList.Arguments;
+        var results = new List<BoundTemplateArgument>(arguments.Count);
+        var parameters = method.Parameters;
+        if (parameters.Length == 0 || arguments.Count == 0)
+        {
+            return results;
+        }
+
+        var hasNamed = false;
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            if (arguments[i].NameColon is not null)
+            {
+                hasNamed = true;
+                break;
+            }
+        }
+
+        if (!hasNamed)
+        {
+            var lastParam = parameters[parameters.Length - 1];
+            if (!lastParam.IsParams)
+            {
+                var count = Math.Min(arguments.Count, parameters.Length);
+                for (var i = 0; i < count; i++)
+                {
+                    results.Add(new BoundTemplateArgument(
+                        parameters[i],
+                        arguments[i],
+                        arguments[i].Expression,
+                        parameters[i].Ordinal));
+                }
+
+                return results;
+            }
+
+            if (arguments.Count != parameters.Length)
+            {
+                var fixedCount = Math.Min(arguments.Count, parameters.Length - 1);
+                for (var i = 0; i < fixedCount; i++)
+                {
+                    results.Add(new BoundTemplateArgument(
+                        parameters[i],
+                        arguments[i],
+                        arguments[i].Expression,
+                        parameters[i].Ordinal));
+                }
+
+                for (var i = parameters.Length - 1; i < arguments.Count; i++)
+                {
+                    results.Add(new BoundTemplateArgument(
+                        lastParam,
+                        arguments[i],
+                        arguments[i].Expression,
+                        lastParam.Ordinal,
+                        expandedParamsElement: true));
+                }
+
+                return results;
+            }
+
+            // Exactly one positional argument at the params position:
+            // non-null primitives/strings/anonymous objects cannot convert implicitly to an array params parameter.
+            var lastArgument = arguments[parameters.Length - 1];
+            if (lastParam.Type.TypeKind == TypeKind.Array &&
+                (SyntaxFilters.IsNonNullSimpleLiteral(lastArgument.Expression) ||
+                 lastArgument.Expression is AnonymousObjectCreationExpressionSyntax))
+            {
+                for (var i = 0; i < parameters.Length - 1; i++)
+                {
+                    results.Add(new BoundTemplateArgument(
+                        parameters[i],
+                        arguments[i],
+                        arguments[i].Expression,
+                        parameters[i].Ordinal));
+                }
+
+                results.Add(new BoundTemplateArgument(
+                    lastParam,
+                    lastArgument,
+                    lastArgument.Expression,
+                    lastParam.Ordinal,
+                    expandedParamsElement: true));
+                return results;
+            }
+        }
+
         var operation = model.GetOperation(invocation, cancellationToken);
         if (operation is IInvocationOperation invocationOp)
         {
@@ -122,7 +208,6 @@ internal static class TemplateArgumentResolver
 
         // Fallback when IOperation is unavailable: match by name then by position.
         var used = new HashSet<int>();
-        var arguments = invocation.ArgumentList.Arguments;
         for (var i = 0; i < arguments.Count; i++)
         {
             var argument = arguments[i];

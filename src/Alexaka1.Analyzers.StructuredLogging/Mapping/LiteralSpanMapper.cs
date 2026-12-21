@@ -19,17 +19,47 @@ internal readonly struct MappedChar
 
 internal sealed class TemplateSourceMap
 {
+    private readonly int _directSourceStart;
+    private MappedChar[]? _map;
+
     public TemplateSourceMap(string value, MappedChar[] map, ExpressionSyntax expression, bool allowRewrite)
     {
         Value = value;
-        Map = map;
+        _map = map;
+        _directSourceStart = -1;
+        Expression = expression;
+        AllowRewrite = allowRewrite;
+    }
+
+    public TemplateSourceMap(string value, int directSourceStart, ExpressionSyntax expression, bool allowRewrite)
+    {
+        Value = value;
+        _directSourceStart = directSourceStart;
         Expression = expression;
         AllowRewrite = allowRewrite;
     }
 
     public string Value { get; }
 
-    public MappedChar[] Map { get; }
+    public MappedChar[] Map
+    {
+        get
+        {
+            if (_map is not null)
+            {
+                return _map;
+            }
+
+            var materialized = new MappedChar[Value.Length];
+            for (var i = 0; i < materialized.Length; i++)
+            {
+                materialized[i] = new MappedChar(new TextSpan(_directSourceStart + i, 1));
+            }
+
+            _map = materialized;
+            return materialized;
+        }
+    }
 
     public ExpressionSyntax Expression { get; }
 
@@ -37,19 +67,36 @@ internal sealed class TemplateSourceMap
 
     public TextSpan? TryGetSpan(int logicalStart, int length)
     {
-        if (logicalStart < 0 || length <= 0 || logicalStart >= Map.Length)
+        if (logicalStart < 0 || length <= 0)
+        {
+            return null;
+        }
+
+        if (_directSourceStart >= 0)
+        {
+            if (logicalStart >= Value.Length)
+            {
+                return null;
+            }
+
+            var actualLength = Math.Min(length, Value.Length - logicalStart);
+            return new TextSpan(_directSourceStart + logicalStart, actualLength);
+        }
+
+        var map = _map!;
+        if (logicalStart >= map.Length)
         {
             return null;
         }
 
         var endIndex = logicalStart + length - 1;
-        if (endIndex >= Map.Length)
+        if (endIndex >= map.Length)
         {
-            endIndex = Map.Length - 1;
+            endIndex = map.Length - 1;
         }
 
-        var start = Map[logicalStart].SourceSpan.Start;
-        var end = Map[endIndex].SourceSpan.End;
+        var start = map[logicalStart].SourceSpan.Start;
+        var end = map[endIndex].SourceSpan.End;
         if (end < start)
         {
             return null;
@@ -60,12 +107,23 @@ internal sealed class TemplateSourceMap
 
     public int? TryGetSourceStart(int logicalIndex)
     {
-        if (logicalIndex < 0 || logicalIndex >= Map.Length)
+        if (logicalIndex < 0)
         {
             return null;
         }
 
-        return Map[logicalIndex].SourceSpan.Start;
+        if (_directSourceStart >= 0)
+        {
+            return logicalIndex < Value.Length ? _directSourceStart + logicalIndex : null;
+        }
+
+        var map = _map!;
+        if (logicalIndex >= map.Length)
+        {
+            return null;
+        }
+
+        return map[logicalIndex].SourceSpan.Start;
     }
 }
 
@@ -80,11 +138,24 @@ internal static class LiteralSpanMapper
     public static bool TryMap(SemanticModel model, ExpressionSyntax expression, CancellationToken cancellationToken,
         out TemplateSourceMap map)
     {
+        var unwrapped = Unwrap(expression);
+        if (unwrapped is LiteralExpressionSyntax literal && literal.IsKind(SyntaxKind.StringLiteralExpression))
+        {
+            return TryMapSingleLiteral(literal.Token, expression, out map);
+        }
+
         var fragments = new List<(string Value, MappedChar[] Chars, bool AllowRewrite)>();
-        if (!TryCollect(model, expression, fragments, cancellationToken))
+        if (!TryCollect(model, unwrapped, fragments, cancellationToken))
         {
             map = null!;
             return false;
+        }
+
+        if (fragments.Count == 1)
+        {
+            var single = fragments[0];
+            map = new TemplateSourceMap(single.Value, single.Chars, expression, single.AllowRewrite);
+            return true;
         }
 
         var total = 0;
@@ -107,6 +178,59 @@ internal static class LiteralSpanMapper
         }
 
         map = new TemplateSourceMap(new string(text), builder, expression, allowRewrite);
+        return true;
+    }
+
+    private static bool TryMapSingleLiteral(
+        SyntaxToken token,
+        ExpressionSyntax expression,
+        out TemplateSourceMap map)
+    {
+        var value = token.ValueText;
+        var source = token.Text;
+        var spanStart = token.SpanStart;
+
+        if (source.Length == value.Length + 2 && source[0] == '"' && source[source.Length - 1] == '"')
+        {
+            map = new TemplateSourceMap(value, spanStart + 1, expression, allowRewrite: true);
+            return true;
+        }
+
+        if (source.Length == value.Length + 3 &&
+            source[0] == '@' &&
+            source[1] == '"' &&
+            source[source.Length - 1] == '"')
+        {
+            map = new TemplateSourceMap(value, spanStart + 2, expression, allowRewrite: true);
+            return true;
+        }
+
+        MappedChar[] chars;
+        var allowRewrite = true;
+        if (IsRaw(source))
+        {
+            if (!TryMapRaw(source, spanStart, value, out chars))
+            {
+                map = null!;
+                return false;
+            }
+        }
+        else if (IsVerbatim(source))
+        {
+            chars = MapVerbatim(source, spanStart, value);
+        }
+        else
+        {
+            chars = MapRegular(source, spanStart, value);
+        }
+
+        if (chars.Length != value.Length)
+        {
+            chars = FallbackMap(token.Span, value);
+            allowRewrite = false;
+        }
+
+        map = new TemplateSourceMap(value, chars, expression, allowRewrite);
         return true;
     }
 
