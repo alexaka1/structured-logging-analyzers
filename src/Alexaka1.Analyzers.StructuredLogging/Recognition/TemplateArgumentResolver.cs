@@ -188,18 +188,27 @@ internal static class TemplateArgumentResolver
         {
             foreach (var argumentOp in invocationOp.Arguments)
             {
-                if (argumentOp.Parameter is null)
+                if (argumentOp.Parameter is null ||
+                    argumentOp.ArgumentKind == ArgumentKind.DefaultValue)
                 {
                     continue;
                 }
 
-                if (argumentOp.IsImplicit)
+                // Roslyn 4.12+ uses ArgumentKind.ParamCollection (4) alongside ParamArray (3);
+                // comparing against Explicit keeps the Roslyn 4.8 compile-time API floor.
+                if (argumentOp.ArgumentKind != ArgumentKind.Explicit && argumentOp.Parameter.IsParams)
                 {
                     AddImplicitParamsElements(results, argumentOp, invocation.ArgumentList);
                     continue;
                 }
 
-                if (argumentOp.Syntax is not ArgumentSyntax argumentSyntax)
+                // Roslyn can mark explicitly supplied wrapped arguments (such as `ex!` or `("{A}.")`)
+                // as implicit with inner-expression syntax; recover the owning ArgumentSyntax only
+                // when it belongs directly to this invocation's argument list (skipping implicit receivers).
+                var argumentSyntax = argumentOp.Syntax as ArgumentSyntax
+                                     ?? argumentOp.Syntax.FirstAncestorOrSelf<ArgumentSyntax>()
+                                     ?? UnwrapExpression(argumentOp.Value)?.FirstAncestorOrSelf<ArgumentSyntax>();
+                if (argumentSyntax is null || !ReferenceEquals(argumentSyntax.Parent, invocation.ArgumentList))
                 {
                     continue;
                 }

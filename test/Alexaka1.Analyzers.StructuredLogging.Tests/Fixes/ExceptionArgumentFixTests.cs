@@ -589,4 +589,193 @@ public sealed class ExceptionArgumentFixTests
             "AASL0005",
             typeof(MoveExceptionArgumentCodeFixProvider));
     }
+
+    [Fact]
+    public Task AASL0005_concatenated_literal_boundary_keeps_valid_syntax()
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Info(("{|AASL0008:{0}|} {|AASL0008:{1}|} {|AASL0008:{2}|} ") + "{|AASL0008:{3}|}", 1, 2, 3, {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Info(ex, ("{0} {1} {2} ") + "", 1, 2, 3);
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_hole_split_across_concatenation_has_no_fix()
+    {
+        return AnalyzerTestHost.VerifyNoFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Info("{A} {" + "Error}", 1, {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_constant_named_template_with_aligned_hole_has_no_fix()
+    {
+        return AnalyzerTestHost.VerifyNoFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    const string Message = "{A} {Error} {B} {C}";
+                                    logger.Info(Message, 1, {|AASL0005:ex|}, 2, 3);
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_exception_referencing_out_var_declared_in_earlier_argument_has_no_fix()
+    {
+        return AnalyzerTestHost.VerifyNoFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                static bool Try(out Exception ex) { ex = new Exception(); return true; }
+
+                                void M(Logger logger)
+                                {
+                                    logger.Info("{A} {B} {C} {D}", Try(out var ex), 2, 3, {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_mixed_template_remaining_mixed_moves_exception_and_removes_hole()
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using Microsoft.Extensions.Logging;
+                            class C
+                            {
+                                void M(ILogger logger, Exception ex)
+                                {
+                                    logger.LogError("{UserId} {0} {Error}", 1, 2, {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            using System;
+                            using Microsoft.Extensions.Logging;
+                            class C
+                            {
+                                void M(ILogger logger, Exception ex)
+                                {
+                                    logger.LogError(ex, "{UserId} {0}", 1, 2);
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_mixed_template_becoming_invalid_positional_has_no_fix()
+    {
+        return AnalyzerTestHost.VerifyNoFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using Microsoft.Extensions.Logging;
+                            class C
+                            {
+                                void M(ILogger logger, Exception ex)
+                                {
+                                    logger.LogError("{Error} {1}", {|AASL0005:ex|}, 1);
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_source_defined_logger_extensions_removes_aligned_hole()
+    {
+        var references = NuGetPackageResolver.GetReferences();
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using Microsoft.Extensions.Logging;
+                            namespace Microsoft.Extensions.Logging
+                            {
+                                public interface ILogger { }
+                                public static class LoggerExtensions
+                                {
+                                    public static void LogError(this ILogger logger, string message, params object[] args) { }
+                                    public static void LogError(this ILogger logger, Exception exception, string message, params object[] args) { }
+                                }
+                            }
+                            class C
+                            {
+                                void M(ILogger logger, Exception ex)
+                                {
+                                    logger.LogError("{|AASL0008:{0}|} {|AASL0008:{1}|}", 1, {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            using System;
+                            using Microsoft.Extensions.Logging;
+                            namespace Microsoft.Extensions.Logging
+                            {
+                                public interface ILogger { }
+                                public static class LoggerExtensions
+                                {
+                                    public static void LogError(this ILogger logger, string message, params object[] args) { }
+                                    public static void LogError(this ILogger logger, Exception exception, string message, params object[] args) { }
+                                }
+                            }
+                            class C
+                            {
+                                void M(ILogger logger, Exception ex)
+                                {
+                                    logger.LogError(ex, "{0}", 1);
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider),
+            references: references);
+    }
 }

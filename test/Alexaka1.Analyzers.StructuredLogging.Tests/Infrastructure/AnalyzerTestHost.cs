@@ -311,15 +311,21 @@ internal static class AnalyzerTestHost
         int? expectedActionCount = null,
         int? remainingCount = null,
         string? sourcePath = null,
-        bool assertTemplateArgumentCountMatches = false)
+        bool assertTemplateArgumentCountMatches = false,
+        ImmutableArray<MetadataReference>? references = null)
     {
         var (source, expected) = Markup.Parse(markedSource);
-        var diagnostics = await GetDiagnosticsAsync(source, editorConfig, sourcePath: sourcePath).ConfigureAwait(false);
+        var diagnostics = await GetDiagnosticsAsync(
+                source,
+                editorConfig,
+                references: references,
+                sourcePath: sourcePath)
+            .ConfigureAwait(false);
         var matching = diagnostics.FirstOrDefault(d =>
             d.Id == diagnosticId && expected.Any(e => e.Id == d.Id && e.Span == d.Location.SourceSpan));
         Assert.NotNull(matching);
 
-        var document = CreateDocument(source, editorConfig, sourcePath);
+        var document = CreateDocument(source, editorConfig, sourcePath, references: references);
         var beforeErrors = await GetCompilerErrorKeysAsync(document).ConfigureAwait(false);
         var beforeCount = diagnostics.Count(d => d.Id == diagnosticId);
         var provider = (CodeFixProvider)Activator.CreateInstance(codeFixType)!;
@@ -336,7 +342,8 @@ internal static class AnalyzerTestHost
                 remainingCount: remainingCount ?? beforeCount - 1,
                 beforeErrors,
                 sourcePath,
-                assertTemplateArgumentCountMatches)
+                assertTemplateArgumentCountMatches,
+                references)
             .ConfigureAwait(false);
     }
 
@@ -494,10 +501,15 @@ internal static class AnalyzerTestHost
         int remainingCount,
         IReadOnlyCollection<string> beforeErrors,
         string? sourcePath = null,
-        bool assertTemplateArgumentCountMatches = false)
+        bool assertTemplateArgumentCountMatches = false,
+        ImmutableArray<MetadataReference>? references = null)
     {
         var text = await updated.GetTextAsync().ConfigureAwait(false);
-        var secondPass = await GetDiagnosticsAsync(text.ToString(), editorConfig, sourcePath: sourcePath)
+        var secondPass = await GetDiagnosticsAsync(
+                text.ToString(),
+                editorConfig,
+                references: references,
+                sourcePath: sourcePath)
             .ConfigureAwait(false);
         var remaining = secondPass.Count(d => d.Id == diagnosticId);
         Assert.Equal(remainingCount, remaining);
@@ -680,7 +692,8 @@ internal static class AnalyzerTestHost
         string source,
         string? editorConfig,
         string? sourcePath = null,
-        IReadOnlyList<(string Path, string Text)>? additionalSources = null)
+        IReadOnlyList<(string Path, string Text)>? additionalSources = null,
+        ImmutableArray<MetadataReference>? references = null)
     {
         var path = sourcePath ?? "/0/Test.cs";
         var name = Path.GetFileName(path);
@@ -696,7 +709,7 @@ internal static class AnalyzerTestHost
             .AddProject(projectId, "Test", "Test", LanguageNames.CSharp)
             .WithProjectCompilationOptions(projectId, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
             .WithProjectParseOptions(projectId, new CSharpParseOptions(LanguageVersion.Latest))
-            .AddMetadataReferences(projectId, References)
+            .AddMetadataReferences(projectId, references ?? References)
             .AddDocument(documentId, name, source, filePath: path);
 
         if (additionalSources is not null)

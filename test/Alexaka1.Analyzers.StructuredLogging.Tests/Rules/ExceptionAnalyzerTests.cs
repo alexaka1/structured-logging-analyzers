@@ -208,4 +208,26 @@ public sealed class ExceptionAnalyzerTests
                                                              """,
             requireSuccessfulCompilation: true);
     }
+
+    [Fact]
+    public Task Wrapped_fixed_arguments_match_across_positional_and_operation_paths()
+    {
+        return AnalyzerTestHost.VerifyAsync( /*lang=csharp*/ """
+                                                             #nullable enable
+                                                             using System;
+                                                             using Microsoft.Extensions.Logging;
+                                                             using Serilog;
+                                                             class C
+                                                             {
+                                                                 void M(Serilog.ILogger slog, Microsoft.Extensions.Logging.ILogger logger, Exception? ex)
+                                                                 {
+                                                                     slog.Error("{A}", {|AASL0005:ex!|});
+                                                                     slog.Error(propertyValue: {|AASL0005:ex!|}, messageTemplate: "{A}");
+                                                                     logger.LogError(("{A} {B}{|AASL0011:.|}"), 1, {|AASL0005:ex|});
+                                                                     logger.LogError(("{A}{|AASL0011:.|}"), {|AASL0005:ex|});
+                                                                 }
+                                                             }
+                                                             """,
+            requireSuccessfulCompilation: true);
+    }
 }

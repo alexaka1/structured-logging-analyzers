@@ -426,6 +426,25 @@ public sealed class PackageAndPerformanceTests
                                 new RenameTemplatePropertyCodeFixProvider(),
                                 references);
 
+                            await VerifySpanOverloadAndFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info((\"{0} {1} {2} \") + \"{3}\", 1, 2, 3, ex); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(ex, (\"{0} {1} {2} \") + \"\", 1, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndNoFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { const string Message = \"{A} {Error} {B} {C}\"; logger.Info(Message, 1, ex, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndNoFixAsync(
+                                "using System;\nusing NLog;\nclass C { static bool Try(out Exception ex) { ex = new Exception(); return true; } void M(Logger logger) { logger.Info(\"{A} {B} {C} {D}\", Try(out var ex), 2, 3, ex); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
                             static ImmutableArray<MetadataReference> CreateReferences()
                             {
                                 var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -459,7 +478,9 @@ public sealed class PackageAndPerformanceTests
                                 var compilation = (await document.Project.GetCompilationAsync())!;
                                 var model = (await document.GetSemanticModelAsync())!;
                                 var root = (await document.GetSyntaxRootAsync())!;
-                                var invocation = root.DescendantNodes().OfType<InvocationExpressionSyntax>().Single();
+                                var invocation = root.DescendantNodes()
+                                    .OfType<InvocationExpressionSyntax>()
+                                    .Single(i => i.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Info" });
                                 var method = (IMethodSymbol)model.GetSymbolInfo(invocation).Symbol!;
                                 var lastParam = method.Parameters[^1];
                                 if (!lastParam.IsParams || lastParam.Type.Name != "ReadOnlySpan")

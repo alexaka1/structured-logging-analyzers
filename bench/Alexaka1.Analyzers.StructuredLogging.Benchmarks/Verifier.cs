@@ -40,11 +40,7 @@ internal static class Verifier
             AssertCompiles(workload);
 
             var build = await AnalyzerRunner.BuildAsync(workload, [current]).ConfigureAwait(false);
-            if (build.FirstOrDefault(static d => d.Id == "AD0001") is { } crash)
-            {
-                throw new InvalidOperationException(
-                    $"{name}: analyzer threw: {crash.GetMessage(CultureInfo.InvariantCulture)}");
-            }
+            AssertNoAnalyzerFailures(name, "Current build", build);
 
             var buildKeys = Keys(build);
             if (workload.ExpectsDiagnostics != (buildKeys.Length > 0))
@@ -59,8 +55,10 @@ internal static class Verifier
             }
 
             var projectCompilation = workload.CreateCompilation();
-            var documentKeys = Keys(await AnalyzerRunner.AnalyzeDocumentAsync(projectCompilation, workload, [current])
-                .ConfigureAwait(false));
+            var documentDiagnostics = await AnalyzerRunner.AnalyzeDocumentAsync(projectCompilation, workload, [current])
+                .ConfigureAwait(false);
+            AssertNoAnalyzerFailures(name, "Current document", documentDiagnostics);
+            var documentKeys = Keys(documentDiagnostics);
             var expectedDocumentKeys = buildKeys
                 .Where(key => key.Contains($":{workload.Document.FilePath}:", StringComparison.Ordinal)).ToArray();
             if (!documentKeys.SequenceEqual(expectedDocumentKeys))
@@ -69,13 +67,15 @@ internal static class Verifier
                     $"{name}: document analysis reported {documentKeys.Length} diagnostics, the build reported {expectedDocumentKeys.Length} in that document.");
             }
 
-            var (_, currentTelemetry) = await AnalyzerRunner
+            var (currentTelemetryDiagnostics, currentTelemetry) = await AnalyzerRunner
                 .MeasureAsync(workload.CreateCompilation(), workload, current, documentOnly: false)
                 .ConfigureAwait(false);
+            AssertNoAnalyzerFailures(name, "Current telemetry", currentTelemetryDiagnostics);
             AssertShape(name, "Current", currentTelemetry, workload.ExpectedSyntaxNodeActions);
-            var (_, noOpTelemetry) = await AnalyzerRunner
+            var (noOpTelemetryDiagnostics, noOpTelemetry) = await AnalyzerRunner
                 .MeasureAsync(workload.CreateCompilation(), workload, new NoOp4Analyzer(), documentOnly: false)
                 .ConfigureAwait(false);
+            AssertNoAnalyzerFailures(name, "NoOp4 telemetry", noOpTelemetryDiagnostics);
             AssertShape(name, "NoOp4", noOpTelemetry, 4);
 
             await AssertNoCacheHitsAsync(workload, projectCompilation).ConfigureAwait(false);
@@ -83,11 +83,18 @@ internal static class Verifier
             var parity = "";
             if (baseline is not null)
             {
-                var (_, baselineTelemetry) = await AnalyzerRunner
+                var (baselineTelemetryDiagnostics, baselineTelemetry) = await AnalyzerRunner
                     .MeasureAsync(workload.CreateCompilation(), workload, baseline, documentOnly: false)
                     .ConfigureAwait(false);
+                AssertNoAnalyzerFailures(name, "Baseline telemetry", baselineTelemetryDiagnostics);
                 AssertShape(name, "Baseline", baselineTelemetry, workload.ExpectedSyntaxNodeActions);
-                var baselineKeys = Keys(await AnalyzerRunner.BuildAsync(workload, [baseline]).ConfigureAwait(false));
+                var baselineBuild = await AnalyzerRunner.BuildAsync(workload, [baseline]).ConfigureAwait(false);
+                AssertNoAnalyzerFailures(name, "Baseline build", baselineBuild);
+                var baselineDocument = await AnalyzerRunner
+                    .AnalyzeDocumentAsync(projectCompilation, workload, [baseline])
+                    .ConfigureAwait(false);
+                AssertNoAnalyzerFailures(name, "Baseline document", baselineDocument);
+                var baselineKeys = Keys(baselineBuild);
                 // A behavior change between the two builds is not a measurement error, but the
                 // comparison then includes different work, so surface it.
                 parity = baselineKeys.SequenceEqual(buildKeys)
@@ -178,6 +185,18 @@ internal static class Verifier
                 $"{workload}: unexpected {label} telemetry shape (concurrent={telemetry.Concurrent}, " +
                 $"compilationStart={telemetry.CompilationStartActionsCount}, syntaxNode={telemetry.SyntaxNodeActionsCount}, " +
                 $"expected syntaxNode={syntaxNodeActions}).");
+        }
+    }
+
+    internal static void AssertNoAnalyzerFailures(
+        string workload,
+        string label,
+        ImmutableArray<Diagnostic> diagnostics)
+    {
+        if (diagnostics.FirstOrDefault(static d => d.Id == "AD0001") is { } crash)
+        {
+            throw new InvalidOperationException(
+                $"{workload} ({label}): analyzer threw: {crash.GetMessage(CultureInfo.InvariantCulture)}");
         }
     }
 

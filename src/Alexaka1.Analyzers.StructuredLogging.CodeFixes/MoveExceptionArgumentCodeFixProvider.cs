@@ -91,7 +91,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return updatedDocument;
         }
 
-        return await RemoveHoleAsync(updatedDocument, classifier, holeIndex, cancellationToken).ConfigureAwait(false);
+        return await RemoveHoleAsync(updatedDocument, holeIndex, cancellationToken).ConfigureAwait(false);
     }
 
     private static FixCandidate? GetFixCandidate(
@@ -144,10 +144,21 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         var holeIndex = HoleIndexForException(arguments, template.Value, exceptionArgument);
-        if (WouldInvalidatePositionalTemplate(
+        if (!CanSafelyRewriteTemplate(
+                root,
                 model,
                 template.Value.Expression,
                 holeIndex,
+                cancellationToken))
+        {
+            return null;
+        }
+
+        if (ReferencesLocalDeclaredInPrecedingArguments(
+                model,
+                invocation,
+                template.Value.Argument,
+                exceptionArgument,
                 cancellationToken))
         {
             return null;
@@ -161,7 +172,6 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
 
     private static async Task<Document> RemoveHoleAsync(
         Document document,
-        LoggingInvocationClassifier classifier,
         int holeIndex,
         CancellationToken cancellationToken)
     {
@@ -191,7 +201,9 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var templateParameterName = classifier.GetTemplateParameterName(method);
+        var updatedKnown = KnownSymbols.Resolve(model.Compilation, cancellationToken);
+        var updatedClassifier = new LoggingInvocationClassifier(updatedKnown);
+        var templateParameterName = updatedClassifier.GetTemplateParameterName(method);
         if (templateParameterName is null)
         {
             return document;
@@ -216,8 +228,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         var hole = parsed.Properties[holeIndex];
-        var (logicalStart, logicalLength) = ExpandHoleRemoval(map.Value, hole);
-        var span = map.TryGetSpan(logicalStart, logicalLength);
+        var span = TryGetHoleRemovalSpan(root, map, hole);
         if (span is null)
         {
             return document;
@@ -431,25 +442,45 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         return -1;
     }
 
-    private static (int Start, int Length) ExpandHoleRemoval(string template, PropertyHole hole)
+    private static TextSpan? TryGetHoleRemovalSpan(SyntaxNode root, TemplateSourceMap map, PropertyHole hole)
     {
-        var start = hole.StartIndex;
-        var length = hole.Length;
-        if (start > 0 && char.IsWhiteSpace(template[start - 1]))
+        var holeSpan = map.TryGetSpan(hole.StartIndex, hole.Length);
+        if (holeSpan is null || !IsWithinSingleToken(root, holeSpan.Value))
         {
-            start--;
-            length++;
-        }
-        else if (start + hole.Length < template.Length &&
-                 char.IsWhiteSpace(template[start + hole.Length]))
-        {
-            length++;
+            return null;
         }
 
-        return (start, length);
+        var template = map.Value;
+        if (hole.StartIndex > 0 && char.IsWhiteSpace(template[hole.StartIndex - 1]))
+        {
+            var withLeading = map.TryGetSpan(hole.StartIndex - 1, hole.Length + 1);
+            if (withLeading is not null && IsWithinSingleToken(root, withLeading.Value))
+            {
+                return withLeading;
+            }
+        }
+
+        if (hole.StartIndex + hole.Length < template.Length &&
+            char.IsWhiteSpace(template[hole.StartIndex + hole.Length]))
+        {
+            var withTrailing = map.TryGetSpan(hole.StartIndex, hole.Length + 1);
+            if (withTrailing is not null && IsWithinSingleToken(root, withTrailing.Value))
+            {
+                return withTrailing;
+            }
+        }
+
+        return holeSpan;
     }
 
-    private static bool WouldInvalidatePositionalTemplate(
+    private static bool IsWithinSingleToken(SyntaxNode root, TextSpan span)
+    {
+        var token = root.FindToken(span.Start);
+        return token.Span.Contains(span);
+    }
+
+    private static bool CanSafelyRewriteTemplate(
+        SyntaxNode root,
         SemanticModel model,
         ExpressionSyntax templateExpression,
         int holeIndex,
@@ -469,36 +500,63 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
 
         if (string.IsNullOrEmpty(templateText))
         {
-            return false;
+            return true;
         }
 
         var parsed = MessageTemplateParser.Parse(templateText!);
-        var hasPositional = false;
-        for (var i = 0; i < parsed.Properties.Length; i++)
+        if (parsed.Properties.Length == 0)
         {
-            if (parsed.Properties[i].IsPositional)
+            return true;
+        }
+
+        var hasAlignedHole = holeIndex >= 0 && holeIndex < parsed.Properties.Length;
+        if (hasAlignedHole)
+        {
+            if (!hasMap ||
+                !map.AllowRewrite ||
+                TryGetHoleRemovalSpan(root, map, parsed.Properties[holeIndex]) is null)
             {
-                hasPositional = true;
-                break;
+                return false;
             }
         }
 
-        if (!hasPositional)
+        if (parsed.PositionalProperties is not null)
         {
-            return false;
+            if (hasAlignedHole)
+            {
+                if (!parsed.Properties[holeIndex].TryGetPositionalIndex(out var removedIndex) ||
+                    removedIndex != holeIndex)
+                {
+                    return false;
+                }
+            }
+
+            for (var i = 0; i < parsed.Properties.Length; i++)
+            {
+                if (hasAlignedHole && i == holeIndex)
+                {
+                    continue;
+                }
+
+                if (parsed.Properties[i].TryGetPositionalIndex(out var index) && index >= holeIndex)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
-        if (!hasMap || !map.AllowRewrite || holeIndex < 0 || holeIndex >= parsed.Properties.Length)
+        if (!hasAlignedHole)
         {
             return true;
         }
 
-        var removedHole = parsed.Properties[holeIndex];
-        if (!removedHole.TryGetPositionalIndex(out var removedIndex) || removedIndex != holeIndex)
-        {
-            return true;
-        }
-
+        // Mixed templates are treated as named, but removing the last named hole turns
+        // the template all-positional; ensure remaining positional indices stay valid.
+        var hasRemaining = false;
+        var allRemainingPositional = true;
+        var invalidRemainingPositional = false;
         for (var i = 0; i < parsed.Properties.Length; i++)
         {
             if (i == holeIndex)
@@ -506,7 +564,61 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 continue;
             }
 
-            if (parsed.Properties[i].TryGetPositionalIndex(out var index) && index >= holeIndex)
+            hasRemaining = true;
+            if (!parsed.Properties[i].TryGetPositionalIndex(out var index))
+            {
+                allRemainingPositional = false;
+                break;
+            }
+
+            if (index >= holeIndex)
+            {
+                invalidRemainingPositional = true;
+            }
+        }
+
+        return !(hasRemaining && allRemainingPositional && invalidRemainingPositional);
+    }
+
+    private static bool ReferencesLocalDeclaredInPrecedingArguments(
+        SemanticModel model,
+        InvocationExpressionSyntax invocation,
+        ArgumentSyntax templateArgument,
+        ArgumentSyntax exceptionArgument,
+        CancellationToken cancellationToken)
+    {
+        var arguments = invocation.ArgumentList.Arguments;
+        var templateIndex = arguments.IndexOf(templateArgument);
+        var exceptionIndex = arguments.IndexOf(exceptionArgument);
+        if (templateIndex < 0 || exceptionIndex <= templateIndex)
+        {
+            return false;
+        }
+
+        HashSet<ISymbol>? declaredLocals = null;
+        for (var i = templateIndex; i < exceptionIndex; i++)
+        {
+            foreach (var designation in arguments[i].Expression.DescendantNodesAndSelf()
+                         .OfType<SingleVariableDesignationSyntax>())
+            {
+                var symbol = model.GetDeclaredSymbol(designation, cancellationToken);
+                if (symbol is ILocalSymbol)
+                {
+                    (declaredLocals ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default)).Add(symbol);
+                }
+            }
+        }
+
+        if (declaredLocals is null)
+        {
+            return false;
+        }
+
+        foreach (var identifier in exceptionArgument.Expression.DescendantNodesAndSelf()
+                     .OfType<IdentifierNameSyntax>())
+        {
+            var symbol = model.GetSymbolInfo(identifier, cancellationToken).Symbol;
+            if (symbol is not null && declaredLocals.Contains(symbol))
             {
                 return true;
             }
