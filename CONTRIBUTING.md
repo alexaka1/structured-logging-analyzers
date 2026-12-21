@@ -32,7 +32,9 @@ Please:
   extra behavior is documented in `docs/microsoft-recommendations.md`.
 - Add a changeset (`pnpm changeset`) when a pull request changes the
   published `Alexaka1.Analyzers.StructuredLogging` package. CI versioning and GitHub
-  releases are driven by those files.
+  releases are driven by those files. GitHub release notes keep changesets
+  even when the generated PR list omits the PR. Maintainers can use the
+  `skip/release-notes` label to omit a PR from that list.
 - By submitting a change, you agree it is licensed under the MIT license in
   [LICENSE](LICENSE). Copied third-party material must be listed in
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) with its notice.
