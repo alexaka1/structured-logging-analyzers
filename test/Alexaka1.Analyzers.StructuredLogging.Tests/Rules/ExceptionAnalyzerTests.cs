@@ -190,4 +190,44 @@ public sealed class ExceptionAnalyzerTests
                                                              }
                                                              """);
     }
+
+    [Fact]
+    public Task Target_typed_default_exception_is_reported()
+    {
+        return AnalyzerTestHost.VerifyAsync( /*lang=csharp*/ """
+                                                             using System;
+                                                             using Serilog;
+                                                             class C
+                                                             {
+                                                                 void M()
+                                                                 {
+                                                                     Log.Error<Exception>("{Ex}", {|AASL0005:default|});
+                                                                     Log.Error<Exception>("{Ex}", {|AASL0005:default(Exception)|});
+                                                                 }
+                                                             }
+                                                             """,
+            requireSuccessfulCompilation: true);
+    }
+
+    [Fact]
+    public Task Wrapped_fixed_arguments_match_across_positional_and_operation_paths()
+    {
+        return AnalyzerTestHost.VerifyAsync( /*lang=csharp*/ """
+                                                             #nullable enable
+                                                             using System;
+                                                             using Microsoft.Extensions.Logging;
+                                                             using Serilog;
+                                                             class C
+                                                             {
+                                                                 void M(Serilog.ILogger slog, Microsoft.Extensions.Logging.ILogger logger, Exception? ex)
+                                                                 {
+                                                                     slog.Error("{A}", {|AASL0005:ex!|});
+                                                                     slog.Error(propertyValue: {|AASL0005:ex!|}, messageTemplate: "{A}");
+                                                                     logger.LogError(("{A} {B}{|AASL0011:.|}"), 1, {|AASL0005:ex|});
+                                                                     logger.LogError(("{A}{|AASL0011:.|}"), {|AASL0005:ex|});
+                                                                 }
+                                                             }
+                                                             """,
+            requireSuccessfulCompilation: true);
+    }
 }

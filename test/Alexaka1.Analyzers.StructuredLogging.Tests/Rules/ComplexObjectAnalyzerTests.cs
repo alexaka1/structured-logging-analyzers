@@ -306,4 +306,22 @@ public sealed class ComplexObjectAnalyzerTests
         Assert.Equal("first", mapped[0]?.ToString());
         Assert.Equal("second", mapped[1]?.ToString());
     }
+
+    [Fact]
+    public Task Target_typed_default_complex_object_is_reported()
+    {
+        return AnalyzerTestHost.VerifyAsync( /*lang=csharp*/ """
+                                                             using Serilog;
+                                                             class Dto { }
+                                                             class C
+                                                             {
+                                                                 void M()
+                                                                 {
+                                                                     Log.Information<Dto>("{|AASL0002:{Dto}|}", default);
+                                                                     Log.Information<Dto>("{|AASL0002:{Dto}|}", default(Dto));
+                                                                 }
+                                                             }
+                                                             """,
+            requireSuccessfulCompilation: true);
+    }
 }

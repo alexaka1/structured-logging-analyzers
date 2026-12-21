@@ -286,4 +286,43 @@ public sealed class ContextualLoggerAnalyzerTests
                                                              }
                                                              """);
     }
+
+    [Fact]
+    public Task Local_using_alias_for_generic_logger_is_analyzed()
+    {
+        return AnalyzerTestHost.VerifyAsync( /*lang=csharp*/ """
+                                                             using L = Microsoft.Extensions.Logging.ILogger<Other>;
+                                                             public class Other { }
+                                                             public class Service
+                                                             {
+                                                                 public Service({|AASL0004:L|} logger) { }
+                                                             }
+                                                             public class PrimaryService({|AASL0004:L|} logger);
+                                                             """,
+            requireSuccessfulCompilation: true);
+    }
+
+    [Fact]
+    public Task Global_using_alias_for_generic_logger_is_analyzed()
+    {
+        return AnalyzerTestHost.VerifyAsync(
+            /*lang=csharp*/ """
+                            public class Service
+                            {
+                                public Service({|AASL0004:OtherLogger|} logger) { }
+                            }
+                            public class PrimaryService({|AASL0004:OtherLogger|} logger);
+                            """,
+            additionalSources:
+            [
+                (
+                    "/0/GlobalUsings.cs",
+                    """
+                    global using OtherLogger = Microsoft.Extensions.Logging.ILogger<Other>;
+                    public class Other { }
+                    """
+                )
+            ],
+            requireSuccessfulCompilation: true);
+    }
 }

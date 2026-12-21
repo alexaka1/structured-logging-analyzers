@@ -6,8 +6,6 @@ namespace Alexaka1.Analyzers.StructuredLogging.Recognition;
 internal sealed class LoggingInvocationClassifier
 {
     private const string MessageTemplateFormatMethodAttribute = "MessageTemplateFormatMethodAttribute";
-    private const string MelExtensions = "Microsoft.Extensions.Logging.LoggerExtensions";
-    private const string ZLoggerExtensions = "ZLogger.ZLoggerExtensions";
 
     private readonly KnownSymbols _known;
 
@@ -17,9 +15,14 @@ internal sealed class LoggingInvocationClassifier
     private readonly ConcurrentDictionary<IMethodSymbol, bool> _supportsDestructuringOperator =
         new(SymbolEqualityComparer.Default);
 
+    private readonly Func<IMethodSymbol, string?> _resolveTemplateParameterName;
+    private readonly Func<IMethodSymbol, bool> _resolveSupportsDestructuringOperator;
+
     public LoggingInvocationClassifier(KnownSymbols known)
     {
         _known = known;
+        _resolveTemplateParameterName = ResolveTemplateParameterName;
+        _resolveSupportsDestructuringOperator = ResolveSupportsDestructuringOperator;
     }
 
     public string? GetTemplateParameterName(IMethodSymbol method)
@@ -30,7 +33,10 @@ internal sealed class LoggingInvocationClassifier
             return null;
         }
 
-        return _templateParameterNames.GetOrAdd(method.OriginalDefinition, ResolveTemplateParameterName);
+        var original = method.OriginalDefinition;
+        return _templateParameterNames.TryGetValue(original, out var cached)
+            ? cached
+            : _templateParameterNames.GetOrAdd(original, _resolveTemplateParameterName);
     }
 
     public static bool IsSerilogPushProperty(IMethodSymbol method)
@@ -175,14 +181,12 @@ internal sealed class LoggingInvocationClassifier
             }
         }
 
-        var containing = method.ContainingType?.ToDisplayString();
-        if (containing == MelExtensions)
+        if (IsMicrosoftLoggerExtensions(method))
         {
             return method.Name == "BeginScope" ? "messageFormat" : "message";
         }
 
-        if (containing == "Microsoft.Extensions.Logging.LoggerMessage" &&
-            method.Name is "Define" or "DefineScope")
+        if (LoggerMessageParameterMapper.IsLoggerMessageDefine(method, _known))
         {
             return "formatString";
         }
@@ -213,32 +217,87 @@ internal sealed class LoggingInvocationClassifier
 
     public bool SupportsDestructuringOperator(IMethodSymbol method)
     {
-        return _supportsDestructuringOperator.GetOrAdd(
-            method.OriginalDefinition,
-            ResolveSupportsDestructuringOperator);
+        var original = method.OriginalDefinition;
+        return _supportsDestructuringOperator.TryGetValue(original, out var cached)
+            ? cached
+            : _supportsDestructuringOperator.GetOrAdd(original, _resolveSupportsDestructuringOperator);
     }
 
-    private static bool ResolveSupportsDestructuringOperator(IMethodSymbol method)
+    private bool ResolveSupportsDestructuringOperator(IMethodSymbol method)
     {
         if (IsMicrosoftLoggerExtensions(method) || IsZLogger(method))
         {
             return false;
         }
 
-        var containing = method.ContainingType?.ToDisplayString();
-        return containing != "Microsoft.Extensions.Logging.LoggerMessage";
+        var containing = method.ContainingType;
+        if (containing is null)
+        {
+            return true;
+        }
+
+        return !(_known.LoggerMessage is not null
+            ? SymbolEqualityComparer.Default.Equals(containing, _known.LoggerMessage)
+            : LoggerMessageParameterMapper.IsMicrosoftLoggingType(containing, "LoggerMessage"));
     }
 
-    private static bool IsMicrosoftLoggerExtensions(IMethodSymbol method)
+    private bool IsMicrosoftLoggerExtensions(IMethodSymbol method)
     {
-        return method.ContainingType?.ToDisplayString() == MelExtensions;
+        var containing = method.ContainingType;
+        if (containing is null)
+        {
+            return false;
+        }
+
+        return _known.LoggerExtensions is not null
+            ? SymbolEqualityComparer.Default.Equals(containing, _known.LoggerExtensions)
+            : LoggerMessageParameterMapper.IsMicrosoftLoggingType(containing, "LoggerExtensions");
     }
 
-    private static bool IsZLogger(IMethodSymbol method)
+    private bool IsZLogger(IMethodSymbol method)
     {
-        var containing = method.ContainingType?.ToDisplayString();
-        return containing == ZLoggerExtensions ||
-               (containing != null && containing.StartsWith("ZLogger.", StringComparison.Ordinal) &&
-                method.Name.StartsWith("ZLog", StringComparison.Ordinal));
+        var containing = method.ContainingType;
+        if (containing is null)
+        {
+            return false;
+        }
+
+        if (_known.ZLoggerExtensions is not null &&
+            SymbolEqualityComparer.Default.Equals(containing, _known.ZLoggerExtensions))
+        {
+            return true;
+        }
+
+        if (IsZLoggerRootNamespace(containing.ContainingNamespace))
+        {
+            if (containing.ContainingType is null &&
+                containing.MetadataName == "ZLoggerExtensions" &&
+                containing.ContainingNamespace is { Name: "ZLogger", ContainingNamespace.IsGlobalNamespace: true })
+            {
+                return true;
+            }
+
+            if (method.Name.StartsWith("ZLog", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsZLoggerRootNamespace(INamespaceSymbol? ns)
+    {
+        while (ns is not null && !ns.IsGlobalNamespace)
+        {
+            if (ns.ContainingNamespace is { IsGlobalNamespace: true })
+            {
+                return ns.Name == "ZLogger";
+            }
+
+            ns = ns.ContainingNamespace;
+        }
+
+        return false;
     }
 }

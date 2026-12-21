@@ -35,13 +35,14 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         var classifier = new LoggingInvocationClassifier(known);
         foreach (var diagnostic in context.Diagnostics)
         {
-            if (GetFixCandidate(
+            if (await GetFixCandidateAsync(
+                    context.Document,
                     root,
                     model,
                     known,
                     classifier,
                     diagnostic,
-                    context.CancellationToken) is null)
+                    context.CancellationToken).ConfigureAwait(false) is null)
             {
                 continue;
             }
@@ -69,7 +70,15 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
 
         var known = KnownSymbols.Resolve(model.Compilation, cancellationToken);
         var classifier = new LoggingInvocationClassifier(known);
-        var candidate = GetFixCandidate(root, model, known, classifier, diagnostic, cancellationToken);
+        var candidate = await GetFixCandidateAsync(
+                document,
+                root,
+                model,
+                known,
+                classifier,
+                diagnostic,
+                cancellationToken)
+            .ConfigureAwait(false);
         if (candidate is null)
         {
             return document;
@@ -91,10 +100,16 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return updatedDocument;
         }
 
-        return await RemoveHoleAsync(updatedDocument, classifier, holeIndex, cancellationToken).ConfigureAwait(false);
+        return await RemoveHoleAsync(
+                updatedDocument,
+                holeIndex,
+                fix.Template.Parameter.Name,
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
-    private static FixCandidate? GetFixCandidate(
+    private static async Task<FixCandidate?> GetFixCandidateAsync(
+        Document document,
         SyntaxNode root,
         SemanticModel model,
         KnownSymbols known,
@@ -125,7 +140,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             invocation,
             method,
             templateParameterName,
-            cancellationToken);
+            cancellationToken,
+            out var arguments);
         if (template is null)
         {
             return null;
@@ -134,27 +150,60 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         var exceptionArgument = FindExceptionArgument(invocation, diagnostic.Location.SourceSpan);
         if (exceptionArgument is null ||
             HasEarlierExceptionArgument(
-                model,
-                invocation,
-                method,
+                arguments,
                 template.Value.Parameter,
                 exceptionArgument,
-                known,
-                cancellationToken))
+                known))
+        {
+            return null;
+        }
+
+        var holeIndex = HoleIndexForException(arguments, template.Value, exceptionArgument);
+        if (!CanSafelyRewriteTemplate(
+                root,
+                model,
+                template.Value.Expression,
+                holeIndex,
+                cancellationToken,
+                out var allowsPlainMessageOverload))
+        {
+            return null;
+        }
+
+        if (CrossesConflictingLocalAccess(
+                model,
+                invocation,
+                template.Value.Argument,
+                exceptionArgument))
         {
             return null;
         }
 
         var moved = MoveException(invocation, template.Value.Argument, exceptionArgument);
-        return moved is null
-            ? null
-            : new FixCandidate(invocation, method, template.Value, exceptionArgument, moved);
+        if (moved is null ||
+            !await BindsToExceptionOverloadAsync(
+                document,
+                root,
+                model,
+                invocation,
+                method,
+                moved,
+                templateParameterName,
+                allowsPlainMessageOverload,
+                classifier,
+                known,
+                cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        return new FixCandidate(invocation, method, template.Value, exceptionArgument, moved);
     }
 
     private static async Task<Document> RemoveHoleAsync(
         Document document,
-        LoggingInvocationClassifier classifier,
         int holeIndex,
+        string fallbackTemplateParameterName,
         CancellationToken cancellationToken)
     {
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
@@ -183,11 +232,10 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var templateParameterName = classifier.GetTemplateParameterName(method);
-        if (templateParameterName is null)
-        {
-            return document;
-        }
+        var updatedKnown = KnownSymbols.Resolve(model.Compilation, cancellationToken);
+        var updatedClassifier = new LoggingInvocationClassifier(updatedKnown);
+        var templateParameterName = updatedClassifier.GetTemplateParameterName(method) ??
+                                    fallbackTemplateParameterName;
 
         var template = TemplateArgumentResolver.FindTemplate(
             model,
@@ -208,15 +256,13 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         var hole = parsed.Properties[holeIndex];
-        var (logicalStart, logicalLength) = ExpandHoleRemoval(map.Value, hole);
-        var span = map.TryGetSpan(logicalStart, logicalLength);
-        if (span is null)
+        if (!TryGetHoleRemovalChange(root, map, hole, out var change))
         {
             return document;
         }
 
         var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
-        return document.WithText(text.WithChanges(new TextChange(span.Value, string.Empty)));
+        return document.WithText(text.WithChanges(change));
     }
 
     private static InvocationExpressionSyntax? MoveException(
@@ -402,64 +448,482 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
     private static int HoleIndexForException(
         List<BoundTemplateArgument> arguments,
         BoundTemplateArgument template,
-        ArgumentSyntax exceptionArgument)
+        ArgumentSyntax exceptionArgument) =>
+        PropertyArgumentMapper.IndexOfArgument(arguments, template, exceptionArgument);
+
+    private static bool TryGetHoleRemovalChange(
+        SyntaxNode root,
+        TemplateSourceMap map,
+        PropertyHole hole,
+        out TextChange change)
     {
-        var index = 0;
-        for (var i = 0; i < arguments.Count; i++)
+        var holeSpan = map.TryGetSpan(hole.StartIndex, hole.Length);
+        if (holeSpan is null || !IsWithinSingleToken(root, holeSpan.Value))
         {
-            if (arguments[i].Ordinal <= template.Ordinal)
+            change = default;
+            return false;
+        }
+
+        var template = map.Value;
+        var chosenSpan = holeSpan.Value;
+        if (hole.StartIndex > 0 && char.IsWhiteSpace(template[hole.StartIndex - 1]))
+        {
+            var withLeading = map.TryGetSpan(hole.StartIndex - 1, hole.Length + 1);
+            if (withLeading is not null && IsWithinSingleToken(root, withLeading.Value))
+            {
+                chosenSpan = withLeading.Value;
+            }
+        }
+        else if (hole.StartIndex + hole.Length < template.Length &&
+                 char.IsWhiteSpace(template[hole.StartIndex + hole.Length]))
+        {
+            var withTrailing = map.TryGetSpan(hole.StartIndex, hole.Length + 1);
+            if (withTrailing is not null && IsWithinSingleToken(root, withTrailing.Value))
+            {
+                chosenSpan = withTrailing.Value;
+            }
+        }
+
+        return TryBuildTokenEdit(root, chosenSpan, out change) ||
+               (chosenSpan != holeSpan.Value && TryBuildTokenEdit(root, holeSpan.Value, out change));
+    }
+
+    private static bool TryBuildTokenEdit(SyntaxNode root, TextSpan span, out TextChange change)
+    {
+        var token = root.FindToken(span.Start);
+        if (!token.Span.Contains(span))
+        {
+            change = default;
+            return false;
+        }
+
+        if (token.IsKind(SyntaxKind.InterpolatedStringTextToken))
+        {
+            change = new TextChange(span, string.Empty);
+            return true;
+        }
+
+        var relativeStart = span.Start - token.SpanStart;
+        var editedText = token.Text.Remove(relativeStart, span.Length);
+
+        // Removing the full contents of a single-line raw string (e.g. `"""{Error}"""`)
+        // joins the delimiters into invalid `""""""` (CS8997); replace with `""`.
+        if (token.IsKind(SyntaxKind.SingleLineRawStringLiteralToken) && IsAllQuotes(editedText))
+        {
+            change = new TextChange(token.Span, "\"\"");
+            return true;
+        }
+
+        var reparsed = SyntaxFactory.ParseToken(editedText);
+        if (reparsed.ContainsDiagnostics ||
+            reparsed.Span.Length != editedText.Length ||
+            !reparsed.IsKind(token.Kind()))
+        {
+            change = default;
+            return false;
+        }
+
+        change = new TextChange(span, string.Empty);
+        return true;
+    }
+
+    private static bool IsAllQuotes(string text)
+    {
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '"')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsWithinSingleToken(SyntaxNode root, TextSpan span)
+    {
+        var token = root.FindToken(span.Start);
+        return token.Span.Contains(span);
+    }
+
+    private static bool CanSafelyRewriteTemplate(
+        SyntaxNode root,
+        SemanticModel model,
+        ExpressionSyntax templateExpression,
+        int holeIndex,
+        CancellationToken cancellationToken,
+        out bool allowsPlainMessageOverload)
+    {
+        allowsPlainMessageOverload = false;
+        var hasMap = LiteralSpanMapper.TryMap(model, templateExpression, cancellationToken, out var map);
+        string? templateText;
+        if (hasMap)
+        {
+            templateText = map.Value;
+        }
+        else
+        {
+            var constant = model.GetConstantValue(templateExpression, cancellationToken);
+            templateText = constant.HasValue ? constant.Value as string : null;
+        }
+
+        if (templateText is null)
+        {
+            return true;
+        }
+
+        var parsed = MessageTemplateParser.Parse(templateText);
+        if (parsed.Properties.Length == 0)
+        {
+            allowsPlainMessageOverload = true;
+            return true;
+        }
+
+        var hasAlignedHole = holeIndex >= 0 && holeIndex < parsed.Properties.Length;
+        if (hasAlignedHole)
+        {
+            if (!hasMap ||
+                !map.AllowRewrite ||
+                !TryGetHoleRemovalChange(root, map, parsed.Properties[holeIndex], out _))
+            {
+                return false;
+            }
+
+            if (parsed.Properties.Length == 1)
+            {
+                allowsPlainMessageOverload = true;
+            }
+        }
+
+        if (parsed.PositionalProperties is not null)
+        {
+            if (hasAlignedHole)
+            {
+                if (!parsed.Properties[holeIndex].TryGetPositionalIndex(out var removedIndex) ||
+                    removedIndex != holeIndex)
+                {
+                    return false;
+                }
+            }
+
+            for (var i = 0; i < parsed.Properties.Length; i++)
+            {
+                if (hasAlignedHole && i == holeIndex)
+                {
+                    continue;
+                }
+
+                if (parsed.Properties[i].TryGetPositionalIndex(out var index) && index >= holeIndex)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (!hasAlignedHole)
+        {
+            return true;
+        }
+
+        // Mixed templates bind by occurrence order, so removing the last named hole turns
+        // the template all-positional (bound by numeric index). Only allow the move if every
+        // remaining hole's numeric index equals its new post-removal occurrence ordinal.
+        var newOrdinal = 0;
+        var allRemainingPositional = true;
+        var matchesNewOrdinals = true;
+        for (var i = 0; i < parsed.Properties.Length; i++)
+        {
+            if (i == holeIndex)
             {
                 continue;
             }
 
-            if (arguments[i].Argument == exceptionArgument)
+            if (!parsed.Properties[i].TryGetPositionalIndex(out var index))
             {
-                return index;
+                allRemainingPositional = false;
+                break;
             }
 
-            index++;
+            if (index != newOrdinal)
+            {
+                matchesNewOrdinals = false;
+            }
+
+            newOrdinal++;
         }
 
-        return -1;
+        return !(newOrdinal > 0 && allRemainingPositional && !matchesNewOrdinals);
     }
 
-    private static (int Start, int Length) ExpandHoleRemoval(string template, PropertyHole hole)
+    private static bool CrossesConflictingLocalAccess(
+        SemanticModel model,
+        InvocationExpressionSyntax invocation,
+        ArgumentSyntax templateArgument,
+        ArgumentSyntax exceptionArgument)
     {
-        var start = hole.StartIndex;
-        var length = hole.Length;
-        if (start > 0 && char.IsWhiteSpace(template[start - 1]))
+        var arguments = invocation.ArgumentList.Arguments;
+        var templateIndex = arguments.IndexOf(templateArgument);
+        var exceptionIndex = arguments.IndexOf(exceptionArgument);
+        if (templateIndex < 0 || exceptionIndex <= templateIndex)
         {
-            start--;
-            length++;
-        }
-        else if (start + hole.Length < template.Length &&
-                 char.IsWhiteSpace(template[start + hole.Length]))
-        {
-            length++;
+            return false;
         }
 
-        return (start, length);
+        var exceptionFlow = model.AnalyzeDataFlow(exceptionArgument.Expression);
+        if (exceptionFlow is null || !exceptionFlow.Succeeded)
+        {
+            return true;
+        }
+
+        HashSet<ISymbol>? readByException = null;
+        foreach (var symbol in exceptionFlow.ReadInside)
+        {
+            (readByException ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default)).Add(symbol);
+        }
+
+        foreach (var symbol in exceptionFlow.CapturedInside)
+        {
+            (readByException ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default)).Add(symbol);
+        }
+
+        HashSet<ISymbol>? writtenByException = null;
+        foreach (var symbol in exceptionFlow.WrittenInside)
+        {
+            (writtenByException ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default)).Add(symbol);
+        }
+
+        if (readByException is null && writtenByException is null)
+        {
+            return false;
+        }
+
+        for (var i = templateIndex; i < exceptionIndex; i++)
+        {
+            var argFlow = model.AnalyzeDataFlow(arguments[i].Expression);
+            if (argFlow is null || !argFlow.Succeeded)
+            {
+                return true;
+            }
+
+            if (readByException is not null)
+            {
+                foreach (var symbol in argFlow.VariablesDeclared)
+                {
+                    if (readByException.Contains(symbol))
+                    {
+                        return true;
+                    }
+                }
+
+                foreach (var symbol in argFlow.WrittenInside)
+                {
+                    if (readByException.Contains(symbol))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            if (writtenByException is not null)
+            {
+                foreach (var symbol in argFlow.ReadInside)
+                {
+                    if (writtenByException.Contains(symbol))
+                    {
+                        return true;
+                    }
+                }
+
+                foreach (var symbol in argFlow.WrittenInside)
+                {
+                    if (writtenByException.Contains(symbol))
+                    {
+                        return true;
+                    }
+                }
+
+                foreach (var symbol in argFlow.CapturedInside)
+                {
+                    if (writtenByException.Contains(symbol))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task<bool> BindsToExceptionOverloadAsync(
+        Document document,
+        SyntaxNode root,
+        SemanticModel model,
+        InvocationExpressionSyntax originalInvocation,
+        IMethodSymbol originalMethod,
+        InvocationExpressionSyntax movedInvocation,
+        string originalTemplateParameterName,
+        bool allowsPlainMessageOverload,
+        LoggingInvocationClassifier classifier,
+        KnownSymbols known,
+        CancellationToken cancellationToken)
+    {
+        if (IsInsideConditionalAccessChain(originalInvocation))
+        {
+            var annotated = movedInvocation.WithAdditionalAnnotations(InvocationAnnotation);
+            var updatedDocument = document.WithSyntaxRoot(root.ReplaceNode(originalInvocation, annotated));
+            var updatedRoot = await updatedDocument.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+            var updatedModel = await updatedDocument.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+            if (updatedRoot is null || updatedModel is null)
+            {
+                return false;
+            }
+
+            InvocationExpressionSyntax? updatedInvocation = null;
+            foreach (var node in updatedRoot.GetAnnotatedNodes(InvocationAnnotation))
+            {
+                if (node is InvocationExpressionSyntax candidate)
+                {
+                    updatedInvocation = candidate;
+                    break;
+                }
+            }
+
+            if (updatedInvocation is null ||
+                updatedModel.GetSymbolInfo(updatedInvocation, cancellationToken).Symbol is not IMethodSymbol
+                    updatedMethod)
+            {
+                return false;
+            }
+
+            var updatedKnown = KnownSymbols.Resolve(updatedModel.Compilation, cancellationToken);
+            var updatedClassifier = new LoggingInvocationClassifier(updatedKnown);
+            return IsMatchingExceptionOverload(
+                originalMethod,
+                updatedMethod,
+                originalTemplateParameterName,
+                allowsPlainMessageOverload,
+                updatedClassifier,
+                updatedKnown);
+        }
+
+        var speculative = model.GetSpeculativeSymbolInfo(
+            originalInvocation.SpanStart,
+            movedInvocation,
+            SpeculativeBindingOption.BindAsExpression);
+        return speculative.Symbol is IMethodSymbol movedMethod &&
+               IsMatchingExceptionOverload(
+                   originalMethod,
+                   movedMethod,
+                   originalTemplateParameterName,
+                   allowsPlainMessageOverload,
+                   classifier,
+                   known);
+    }
+
+    private static bool IsInsideConditionalAccessChain(InvocationExpressionSyntax invocation)
+    {
+        SyntaxNode? current = invocation;
+        while (current.Parent is not null)
+        {
+            if (current.Parent is ConditionalAccessExpressionSyntax conditional &&
+                ReferenceEquals(conditional.WhenNotNull, current))
+            {
+                return true;
+            }
+
+            if (current.Parent is not MemberAccessExpressionSyntax &&
+                current.Parent is not InvocationExpressionSyntax &&
+                current.Parent is not ElementAccessExpressionSyntax &&
+                current.Parent is not PostfixUnaryExpressionSyntax &&
+                current.Parent is not ConditionalAccessExpressionSyntax)
+            {
+                return false;
+            }
+
+            current = current.Parent;
+        }
+
+        return false;
+    }
+
+    private static bool IsMatchingExceptionOverload(
+        IMethodSymbol originalMethod,
+        IMethodSymbol movedMethod,
+        string originalTemplateParameterName,
+        bool allowsPlainMessageOverload,
+        LoggingInvocationClassifier classifier,
+        KnownSymbols known)
+    {
+        var templateParameterName = classifier.GetTemplateParameterName(movedMethod);
+        var requireStringTemplateParameter = false;
+        if (templateParameterName is null)
+        {
+            if (!allowsPlainMessageOverload ||
+                movedMethod.Name != originalMethod.Name ||
+                movedMethod.ContainingType?.MetadataName != originalMethod.ContainingType?.MetadataName)
+            {
+                return false;
+            }
+
+            templateParameterName = originalTemplateParameterName;
+            requireStringTemplateParameter = true;
+        }
+
+        var templateOrdinal = -1;
+        foreach (var parameter in movedMethod.Parameters)
+        {
+            if (parameter.Name == templateParameterName)
+            {
+                if (requireStringTemplateParameter && parameter.Type.SpecialType != SpecialType.System_String)
+                {
+                    return false;
+                }
+
+                templateOrdinal = parameter.Ordinal;
+                break;
+            }
+        }
+
+        if (templateOrdinal <= 0)
+        {
+            return false;
+        }
+
+        foreach (var parameter in movedMethod.Parameters)
+        {
+            if (parameter.Ordinal >= templateOrdinal)
+            {
+                break;
+            }
+
+            if (LoggerMessageParameterMapper.IsException(parameter.Type, known))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool HasEarlierExceptionArgument(
-        SemanticModel model,
-        InvocationExpressionSyntax invocation,
-        IMethodSymbol method,
+        List<BoundTemplateArgument> arguments,
         IParameterSymbol templateParameter,
         ArgumentSyntax exceptionArgument,
-        KnownSymbols known,
-        CancellationToken cancellationToken)
+        KnownSymbols known)
     {
         if (known.Exception is null)
         {
             return false;
         }
 
-        var arguments = TemplateArgumentResolver.MapArguments(
-            model,
-            invocation,
-            method,
-            cancellationToken);
         foreach (var argument in arguments)
         {
             if (argument.Argument == exceptionArgument)

@@ -536,4 +536,64 @@ public sealed class CodeFixTests
             typeof(ConvertInterpolatedTemplateCodeFixProvider),
             expectedActionCount: 1);
     }
+
+    [Fact]
+    public Task Remove_trailing_period_preserves_fix_for_const_prefix_with_mapped_literal_suffix()
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            using Serilog;
+                            class C
+                            {
+                                const string Prefix = "Work: ";
+
+                                void M()
+                                {
+                                    Log.Information(Prefix + "Done{|AASL0011:.|}");
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            using Serilog;
+                            class C
+                            {
+                                const string Prefix = "Work: ";
+
+                                void M()
+                                {
+                                    Log.Information(Prefix + "Done");
+                                }
+                            }
+                            """,
+            "AASL0011",
+            typeof(RemoveTrailingPeriodCodeFixProvider));
+    }
+
+    [Fact]
+    public Task Remove_trailing_period_preserves_fix_for_nameof_prefix_with_mapped_literal_suffix()
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            using Serilog;
+                            class C
+                            {
+                                void M()
+                                {
+                                    Log.Information(nameof(C) + " finished{|AASL0011:.|}");
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            using Serilog;
+                            class C
+                            {
+                                void M()
+                                {
+                                    Log.Information(nameof(C) + " finished");
+                                }
+                            }
+                            """,
+            "AASL0011",
+            typeof(RemoveTrailingPeriodCodeFixProvider));
+    }
 }

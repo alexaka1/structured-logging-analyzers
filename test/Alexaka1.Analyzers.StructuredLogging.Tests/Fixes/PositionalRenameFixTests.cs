@@ -602,4 +602,75 @@ public sealed class PositionalRenameFixTests
             typeof(RenameTemplatePropertyCodeFixProvider),
             expectedActionCount: 2);
     }
+
+    [Fact]
+    public Task Reordered_positional_holes_have_no_rename()
+    {
+        return AnalyzerTestHost.VerifyNoFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            public static class Program
+                            {
+                                public static void Main(Logger logger, Exception ex, int userId, int orderId)
+                                {
+                                    logger.Info(ex, "{|AASL0008:{1}|} {|AASL0008:{0}|}", userId, orderId);
+                                }
+                            }
+                            """,
+            "AASL0008",
+            typeof(RenameTemplatePropertyCodeFixProvider));
+    }
+
+    [Fact]
+    public Task Gapped_positional_holes_have_no_rename()
+    {
+        return AnalyzerTestHost.VerifyNoFixAsync(
+            /*lang=csharp*/ """
+                            using Serilog;
+                            public static class Program
+                            {
+                                public static void Main(int userId, int orderId, int itemId)
+                                {
+                                    Log.Logger.Information("{|AASL0008:{0}|} {|AASL0008:{2}|}", userId, orderId, itemId);
+                                }
+                            }
+                            """,
+            "AASL0008",
+            typeof(RenameTemplatePropertyCodeFixProvider));
+    }
+
+    [Fact]
+    public Task Duplicate_positional_holes_have_no_rename()
+    {
+        return AnalyzerTestHost.VerifyNoFixAsync(
+            /*lang=csharp*/ """
+                            using Serilog;
+                            public static class Program
+                            {
+                                public static void Main(int userId)
+                                {
+                                    Log.Logger.Information("{|AASL0008:{0}|} {|AASL0008:{0}|}", userId);
+                                }
+                            }
+                            """,
+            "AASL0008",
+            typeof(RenameTemplatePropertyCodeFixProvider));
+    }
+
+    [Fact]
+    public Task LoggerMessage_reordered_positional_holes_have_no_rename()
+    {
+        return AnalyzerTestHost.VerifyNoFixAsync(
+            /*lang=csharp*/ """
+                            using Microsoft.Extensions.Logging;
+                            public static partial class Log
+                            {
+                                [LoggerMessage(1, LogLevel.Information, "{|AASL0008:{1}|} {|AASL0008:{0}|}")]
+                                public static partial void Order(ILogger logger, int userId, int orderId);
+                            }
+                            """,
+            "AASL0008",
+            typeof(RenameTemplatePropertyCodeFixProvider));
+    }
 }

@@ -27,12 +27,17 @@ internal readonly struct LoggerMessageParameters
 
 internal static class LoggerMessageParameterMapper
 {
-    public static LoggerMessageParameters Classify(IMethodSymbol method, KnownSymbols known)
+    public static LoggerMessageParameters Classify(
+        IMethodSymbol method,
+        KnownSymbols known,
+        bool includeTemplateParameters = true)
     {
         IParameterSymbol? logger = null;
         IParameterSymbol? logLevel = null;
         IParameterSymbol? exception = null;
-        var template = ImmutableArray.CreateBuilder<IParameterSymbol>();
+        ImmutableArray<IParameterSymbol>.Builder? template = includeTemplateParameters
+            ? ImmutableArray.CreateBuilder<IParameterSymbol>(method.Parameters.Length)
+            : null;
 
         foreach (var parameter in method.Parameters)
         {
@@ -54,10 +59,14 @@ internal static class LoggerMessageParameterMapper
                 continue;
             }
 
-            template.Add(parameter);
+            template?.Add(parameter);
         }
 
-        return new LoggerMessageParameters(logger, logLevel, exception, template.ToImmutable());
+        return new LoggerMessageParameters(
+            logger,
+            logLevel,
+            exception,
+            template?.ToImmutable() ?? ImmutableArray<IParameterSymbol>.Empty);
     }
 
     public static IParameterSymbol? FindByPlaceholder(LoggerMessageParameters parameters, string propertyName)
@@ -95,6 +104,13 @@ internal static class LoggerMessageParameterMapper
 
     public static bool IsLogger(ITypeSymbol type, KnownSymbols known)
     {
+        if (type.SpecialType != SpecialType.None ||
+            (known.CoreLibrary is not null &&
+             SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, known.CoreLibrary)))
+        {
+            return false;
+        }
+
         if (known.Logger is not null)
         {
             return SymbolEqualityComparer.Default.Equals(type, known.Logger) || Implements(type, known.Logger);
@@ -118,6 +134,11 @@ internal static class LoggerMessageParameterMapper
 
     public static bool IsLogLevel(ITypeSymbol type, KnownSymbols known)
     {
+        if (type.TypeKind != TypeKind.Enum)
+        {
+            return false;
+        }
+
         return known.LogLevel is not null
             ? SymbolEqualityComparer.Default.Equals(type, known.LogLevel)
             : IsMicrosoftLoggingType(type, "LogLevel");
@@ -125,7 +146,7 @@ internal static class LoggerMessageParameterMapper
 
     public static bool IsException(ITypeSymbol type, KnownSymbols known)
     {
-        if (known.Exception is null)
+        if (known.Exception is null || type.TypeKind != TypeKind.Class || type.SpecialType != SpecialType.None)
         {
             return false;
         }

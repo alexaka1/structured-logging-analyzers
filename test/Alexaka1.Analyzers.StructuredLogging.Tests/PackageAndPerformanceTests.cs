@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 
+using Alexaka1.Analyzers.StructuredLogging.CodeFixes;
 using Alexaka1.Analyzers.StructuredLogging.Tests.Infrastructure;
 
 using Microsoft.CodeAnalysis;
@@ -29,6 +30,7 @@ public sealed class PackageAndPerformanceTests
     // after SDK or Roslyn upgrades. Keep docs/performance-policy.md in sync.
     private static readonly TimeSpan MaxWallClock = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan MaxAnalyzerExecution = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan MaxFastWarmAnalyzerExecution = TimeSpan.FromMilliseconds(100);
     private const long UnrelatedAllocationDeltaLimitBytes = 16 * 1024 * 1024;
     private const long LoggingAllocationDeltaLimitBytes = 8 * 1024 * 1024;
     private const long AttributedMethodsAllocationDeltaLimitBytes = 32 * 1024 * 1024;
@@ -255,6 +257,379 @@ public sealed class PackageAndPerformanceTests
     }
 
     [Fact]
+    public void Modern_sdk_host_analyzes_nlog6_params_span_overloads()
+    {
+        using var consumer = TemporaryDirectory.Create("sla-nlog6-span-");
+        var repo = FindRepoRoot();
+        var analyzerProject = Path.Combine(
+            repo,
+            "src",
+            "Alexaka1.Analyzers.StructuredLogging",
+            "Analyzer.csproj");
+        var projectPath = Path.Combine(consumer.DirectoryPath, "NLogSpanConsumer.csproj");
+        var sourcePath = Path.Combine(consumer.DirectoryPath, "Program.cs");
+        var sarifPath = Path.Combine(consumer.DirectoryPath, "nlog6-span.sarif");
+
+        File.WriteAllText(
+            projectPath,
+            $"""
+             <Project Sdk="Microsoft.NET.Sdk">
+               <PropertyGroup>
+                 <OutputType>Library</OutputType>
+                 <TargetFramework>net10.0</TargetFramework>
+                 <ImplicitUsings>enable</ImplicitUsings>
+                 <Nullable>enable</Nullable>
+                 <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+               </PropertyGroup>
+               <ItemGroup>
+                 <ProjectReference Include="{analyzerProject}" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+                 <PackageReference Include="NLog" Version="{PackageVersionMatrix.NLogLatest}" />
+               </ItemGroup>
+             </Project>
+             """);
+        File.WriteAllText(
+            sourcePath,
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+
+                            public static class SpanCalls
+                            {
+                                public static void Check(Logger logger, Exception ex, Exception otherEx)
+                                {
+                                    logger.Info("{A} {B} {C} {D}", 1, 2, 3, ex);
+                                    logger.Info(message: "{A} {B} {C} {D}", 1, 2, 3, ex);
+                                    logger.Info("{A} {B} {C} {D}", 1, 2, 3, new { Value = 5 });
+                                    logger.Info(message: "{A} {B} {C} {D}", 1, 2, 3, new { Value = 5 });
+                                    logger.Info(ex, "{A}", new { Value = 5 });
+                                    logger.Info(ex, "{A}", otherEx);
+                                    logger.Info(ex, "{A} {B}", otherEx, 1);
+                                    ReadOnlySpan<object?> explicitSpan = [1];
+                                    logger.Info(ex, "{A}", explicitSpan);
+                                }
+                            }
+                            """);
+
+        try
+        {
+            RunDotNet(
+                $"build \"{projectPath}\" --configuration Release --nologo -v:minimal -p:ErrorLog=\"{sarifPath}%2cversion=2.1\"");
+
+            Assert.True(File.Exists(sarifPath), $"Expected ErrorLog SARIF at {sarifPath}.");
+            var diagnostics = ParseActiveAaslDiagnostics(sarifPath);
+            Assert.Equal(
+                Ordered(
+                [
+                    new SarifDiagnostic("AASL0005", "Program.cs", 8, 49),
+                    new SarifDiagnostic("AASL0005", "Program.cs", 9, 58),
+                    new SarifDiagnostic("AASL0001", "Program.cs", 10, 34),
+                    new SarifDiagnostic("AASL0001", "Program.cs", 11, 43),
+                    new SarifDiagnostic("AASL0001", "Program.cs", 12, 26),
+                    new SarifDiagnostic("AASL0005", "Program.cs", 13, 32),
+                    new SarifDiagnostic("AASL0005", "Program.cs", 14, 36)
+                ]),
+                diagnostics);
+        }
+        finally
+        {
+            if (File.Exists(sarifPath))
+            {
+                TryMoveToTrash(sarifPath);
+            }
+        }
+    }
+
+    [Fact]
+    public void Modern_roslyn_host_fixes_nlog6_params_span_overloads()
+    {
+        using var harness = TemporaryDirectory.Create("sla-nlog6-span-fixes-");
+        var analyzerDll = typeof(StructuredLoggingAnalyzer).Assembly.Location;
+        var codeFixesDll = typeof(MoveExceptionArgumentCodeFixProvider).Assembly.Location;
+        var projectPath = Path.Combine(harness.DirectoryPath, "ModernSpanFixes.csproj");
+        var programPath = Path.Combine(harness.DirectoryPath, "Program.cs");
+
+        File.WriteAllText(
+            projectPath,
+            $"""
+             <Project Sdk="Microsoft.NET.Sdk">
+               <PropertyGroup>
+                 <OutputType>Exe</OutputType>
+                 <TargetFramework>net10.0</TargetFramework>
+                 <ImplicitUsings>enable</ImplicitUsings>
+                 <Nullable>enable</Nullable>
+               </PropertyGroup>
+               <ItemGroup>
+                 <Reference Include="Alexaka1.Analyzers.StructuredLogging">
+                   <HintPath>{analyzerDll}</HintPath>
+                 </Reference>
+                 <Reference Include="Alexaka1.Analyzers.StructuredLogging.CodeFixes">
+                   <HintPath>{codeFixesDll}</HintPath>
+                 </Reference>
+                 <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.0.0" />
+                 <PackageReference Include="NLog" Version="{PackageVersionMatrix.NLogLatest}" />
+               </ItemGroup>
+             </Project>
+             """);
+        File.WriteAllText(
+            programPath,
+            /*lang=csharp*/ """
+                            using System.Collections.Immutable;
+                            using Alexaka1.Analyzers.StructuredLogging;
+                            using Alexaka1.Analyzers.StructuredLogging.CodeFixes;
+                            using Microsoft.CodeAnalysis;
+                            using Microsoft.CodeAnalysis.CodeActions;
+                            using Microsoft.CodeAnalysis.CodeFixes;
+                            using Microsoft.CodeAnalysis.CSharp;
+                            using Microsoft.CodeAnalysis.CSharp.Syntax;
+                            using Microsoft.CodeAnalysis.Diagnostics;
+                            using Microsoft.CodeAnalysis.Text;
+
+                            var references = CreateReferences();
+
+                            await VerifySpanOverloadAndFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(\"{A} {B} {C} {D}\", 1, 2, 3, ex); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(ex, \"{A} {B} {C}\", 1, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(message: \"{A} {B} {C} {D}\", 1, 2, 3, ex); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(ex, message: \"{A} {B} {C}\", 1, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(\"{0} {1} {2} {3}\", 1, 2, 3, ex); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(ex, \"{0} {1} {2}\", 1, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndNoFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(\"{0} {1} {2} {3}\", 1, ex, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndNoFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex, int userId, int orderId) { logger.Info(ex, \"{1} {0}\", userId, orderId); } }\n",
+                                "AASL0008",
+                                new RenameTemplatePropertyCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex, int userId, int orderId) { logger.Info(ex, \"{0} {1}\", userId, orderId); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex, int userId, int orderId) { logger.Info(ex, \"{UserId} {1}\", userId, orderId); } }\n",
+                                "AASL0008",
+                                new RenameTemplatePropertyCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info((\"{0} {1} {2} \") + \"{3}\", 1, 2, 3, ex); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(ex, (\"{0} {1} {2} \") + \"\", 1, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndNoFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { const string Message = \"{A} {Error} {B} {C}\"; logger.Info(Message, 1, ex, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndNoFixAsync(
+                                "using System;\nusing NLog;\nclass C { static bool Try(out Exception ex) { ex = new Exception(); return true; } void M(Logger logger) { logger.Info(\"{A} {B} {C} {D}\", Try(out var ex), 2, 3, ex); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndNoFixAsync(
+                                "using System;\nusing NLog;\nclass C { static bool Try(out Exception ex) { ex = new Exception(); return true; } void M(Logger logger) { Exception ex; logger.Info(\"{A} {B} {C} {Error}\", Try(out ex), 2, 3, ex); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(\"{A} {B} {C} \" + \"\"\"{Error}\"\"\", 1, 2, 3, ex); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Info(ex, \"{A} {B} {C} \" + \"\", 1, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifySpanOverloadAndFixAsync(
+                                "#nullable enable\nusing System;\nusing NLog;\nclass C { void M(Logger? logger, Exception ex) { logger?.Info(\"{A} {B} {C} {D}\", 1, 2, 3, ex); } }\n",
+                                "#nullable enable\nusing System;\nusing NLog;\nclass C { void M(Logger? logger, Exception ex) { logger?.Info(ex, \"{A} {B} {C}\", 1, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifyFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Error(\"Something failed\", ex); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Error(ex, \"Something failed\"); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            static ImmutableArray<MetadataReference> CreateReferences()
+                            {
+                                var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string tpa)
+                                {
+                                    foreach (var p in tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+                                    {
+                                        paths.Add(p);
+                                    }
+                                }
+
+                                paths.Add(typeof(NLog.Logger).Assembly.Location);
+                                return paths.Select(p => (MetadataReference)MetadataReference.CreateFromFile(p)).ToImmutableArray();
+                            }
+
+                            static async Task<(Document Document, ImmutableArray<Diagnostic> Diagnostics)> AnalyzeSpanAsync(
+                                string source,
+                                string diagnosticId,
+                                ImmutableArray<MetadataReference> references)
+                            {
+                                using var workspace = new AdhocWorkspace();
+                                var projectId = ProjectId.CreateNewId();
+                                var documentId = DocumentId.CreateNewId(projectId);
+                                var solution = workspace.CurrentSolution
+                                    .AddProject(projectId, "SpanFixTest", "SpanFixTest", LanguageNames.CSharp)
+                                    .WithProjectCompilationOptions(projectId, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+                                    .WithProjectParseOptions(projectId, new CSharpParseOptions(LanguageVersion.CSharp13))
+                                    .AddMetadataReferences(projectId, references)
+                                    .AddDocument(documentId, "Test.cs", SourceText.From(source));
+                                var document = solution.GetDocument(documentId)!;
+                                var compilation = (await document.Project.GetCompilationAsync())!;
+                                var model = (await document.GetSemanticModelAsync())!;
+                                var root = (await document.GetSyntaxRootAsync())!;
+                                var invocation = root.DescendantNodes()
+                                    .OfType<InvocationExpressionSyntax>()
+                                    .Single(i => i.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Info" } ||
+                                                 i.Expression is MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Info" });
+                                var method = (IMethodSymbol)model.GetSymbolInfo(invocation).Symbol!;
+                                var lastParam = method.Parameters[^1];
+                                if (!lastParam.IsParams || lastParam.Type.Name != "ReadOnlySpan")
+                                {
+                                    throw new InvalidOperationException($"Expected params ReadOnlySpan overload, got {method}.");
+                                }
+
+                                var cwa = compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new StructuredLoggingAnalyzer()));
+                                var diagnostics = (await cwa.GetAnalyzerDiagnosticsAsync())
+                                    .Where(d => d.Id == diagnosticId)
+                                    .OrderBy(d => d.Location.SourceSpan.Start)
+                                    .ToImmutableArray();
+                                if (diagnostics.Length == 0)
+                                {
+                                    throw new InvalidOperationException($"Expected diagnostic {diagnosticId} on:\n{source}");
+                                }
+
+                                return (document, diagnostics);
+                            }
+
+                            static async Task<List<CodeAction>> CollectActionsAsync(Document document, Diagnostic diagnostic, CodeFixProvider provider)
+                            {
+                                var actions = new List<CodeAction>();
+                                await provider.RegisterCodeFixesAsync(new CodeFixContext(
+                                    document,
+                                    diagnostic,
+                                    (action, _) => actions.Add(action),
+                                    CancellationToken.None));
+                                return actions;
+                            }
+
+                            static async Task VerifyFixAsync(
+                                string source,
+                                string expected,
+                                string diagnosticId,
+                                CodeFixProvider provider,
+                                ImmutableArray<MetadataReference> references)
+                            {
+                                using var workspace = new AdhocWorkspace();
+                                var projectId = ProjectId.CreateNewId();
+                                var documentId = DocumentId.CreateNewId(projectId);
+                                var solution = workspace.CurrentSolution
+                                    .AddProject(projectId, "SpanFixTest", "SpanFixTest", LanguageNames.CSharp)
+                                    .WithProjectCompilationOptions(projectId, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+                                    .WithProjectParseOptions(projectId, new CSharpParseOptions(LanguageVersion.CSharp13))
+                                    .AddMetadataReferences(projectId, references)
+                                    .AddDocument(documentId, "Test.cs", SourceText.From(source));
+                                var document = solution.GetDocument(documentId)!;
+                                var compilation = (await document.Project.GetCompilationAsync())!;
+                                var cwa = compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new StructuredLoggingAnalyzer()));
+                                var diagnostics = (await cwa.GetAnalyzerDiagnosticsAsync())
+                                    .Where(d => d.Id == diagnosticId)
+                                    .OrderBy(d => d.Location.SourceSpan.Start)
+                                    .ToImmutableArray();
+                                if (diagnostics.Length == 0)
+                                {
+                                    throw new InvalidOperationException($"Expected diagnostic {diagnosticId} on:\n{source}");
+                                }
+
+                                var actions = await CollectActionsAsync(document, diagnostics[0], provider);
+                                if (actions.Count == 0)
+                                {
+                                    throw new InvalidOperationException($"Expected a code fix for {diagnosticId} on:\n{source}");
+                                }
+
+                                var operations = await actions[0].GetOperationsAsync(CancellationToken.None);
+                                var apply = operations.OfType<ApplyChangesOperation>().Single();
+                                var updated = apply.ChangedSolution.GetDocument(document.Id)!;
+                                var actual = (await updated.GetTextAsync()).ToString();
+                                if (!string.Equals(actual, expected, StringComparison.Ordinal))
+                                {
+                                    throw new InvalidOperationException($"Fix mismatch for {diagnosticId}.\nExpected:\n{expected}\nActual:\n{actual}");
+                                }
+                            }
+
+                            static async Task VerifySpanOverloadAndFixAsync(
+                                string source,
+                                string expected,
+                                string diagnosticId,
+                                CodeFixProvider provider,
+                                ImmutableArray<MetadataReference> references)
+                            {
+                                var (document, diagnostics) = await AnalyzeSpanAsync(source, diagnosticId, references);
+                                var actions = await CollectActionsAsync(document, diagnostics[0], provider);
+                                if (actions.Count == 0)
+                                {
+                                    throw new InvalidOperationException($"Expected a code fix for {diagnosticId} on:\n{source}");
+                                }
+
+                                var operations = await actions[0].GetOperationsAsync(CancellationToken.None);
+                                var apply = operations.OfType<ApplyChangesOperation>().Single();
+                                var updated = apply.ChangedSolution.GetDocument(document.Id)!;
+                                var actual = (await updated.GetTextAsync()).ToString();
+                                if (!string.Equals(actual, expected, StringComparison.Ordinal))
+                                {
+                                    throw new InvalidOperationException($"Fix mismatch for {diagnosticId}.\nExpected:\n{expected}\nActual:\n{actual}");
+                                }
+                            }
+
+                            static async Task VerifySpanOverloadAndNoFixAsync(
+                                string source,
+                                string diagnosticId,
+                                CodeFixProvider provider,
+                                ImmutableArray<MetadataReference> references)
+                            {
+                                var (document, diagnostics) = await AnalyzeSpanAsync(source, diagnosticId, references);
+                                foreach (var diagnostic in diagnostics)
+                                {
+                                    var actions = await CollectActionsAsync(document, diagnostic, provider);
+                                    if (actions.Count > 0)
+                                    {
+                                        throw new InvalidOperationException($"Expected no code fix for {diagnosticId} on:\n{source}\nGot: {actions[0].Title}");
+                                    }
+                                }
+                            }
+                            """);
+
+        RunDotNet($"run --project \"{projectPath}\" --configuration Release --nologo");
+    }
+
+    [Fact]
     public async Task Analyzer_handles_large_unrelated_compilation()
     {
         var outcome = await RunPerformanceGateAsync(
@@ -283,7 +658,8 @@ public sealed class PackageAndPerformanceTests
             "generic constructor parameters",
             CreateGenericConstructorsSource(3000),
             GenericConstructorsAllocationDeltaLimitBytes,
-            TestContext.Current.CancellationToken);
+            TestContext.Current.CancellationToken,
+            maxAnalyzerExecution: MaxFastWarmAnalyzerExecution);
         Assert.Empty(AaslDiagnostics(outcome.Diagnostics));
     }
 
@@ -330,9 +706,72 @@ public sealed class PackageAndPerformanceTests
         _output.WriteLine(
             $"{label} wall={outcome.WallClock.TotalMilliseconds:F0}ms exec={outcome.Telemetry.ExecutionTime.TotalMilliseconds:F0}ms concurrent={outcome.Telemetry.Concurrent}");
         Assert.True(
-            outcome.Telemetry.ExecutionTime < MaxAnalyzerExecution,
+            outcome.Telemetry.ExecutionTime < MaxFastWarmAnalyzerExecution,
             $"{label} analyzer execution took {outcome.Telemetry.ExecutionTime}");
         Assert.Empty(AaslDiagnostics(outcome.Diagnostics));
+    }
+
+    [Fact]
+    public async Task Analyzer_handles_concurrent_multifile_compilation_with_global_using_aliases()
+    {
+        const string source = /*lang=csharp*/ """
+                                              global using AliasedLogger = Microsoft.Extensions.Logging.ILogger<Other>;
+                                              global using AliasedLogMessageAttribute = Microsoft.Extensions.Logging.LoggerMessageAttribute;
+                                              public sealed class Other { }
+                                              """;
+        var additional = Enumerable.Range(0, 16)
+            .Select(i => (
+                $"/0/Service{i}.cs",
+                $$"""
+                  using System;
+                  using System.Collections.Generic;
+                  using Microsoft.Extensions.Logging;
+
+                  public partial class Service{{i}}
+                  {
+                      public Service{{i}}(List<int> list, int? count, IEnumerable<string> values) { }
+
+                      [Obsolete]
+                      public static void Ignored{{i}}() { }
+                  }
+
+                  public partial class LoggedService{{i}}
+                  {
+                      public LoggedService{{i}}(AliasedLogger logger) { }
+
+                      [AliasedLogMessage(EventId = {{i}}, Level = LogLevel.Information, Message = "Order {orderId}.")]
+                      public static partial void Write{{i}}(ILogger logger, int orderId);
+                  }
+                  """))
+            .ToArray();
+
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var sequential = await AnalyzerTestHost.AnalyzeAsync(
+            source,
+            additionalSources: additional,
+            concurrentAnalysis: false,
+            cancellationToken: cancellationToken);
+        AssertTelemetryShape(sequential.Telemetry);
+        var expected = DiagnosticKeys(sequential.Diagnostics);
+        Assert.Equal(16, sequential.Diagnostics.Count(d => d.Id == "AASL0004"));
+        Assert.Equal(16, sequential.Diagnostics.Count(d => d.Id == "AASL0009"));
+        Assert.Equal(16, sequential.Diagnostics.Count(d => d.Id == "AASL0011"));
+
+        var concurrentRuns = await Task.WhenAll(
+            Enumerable.Range(0, 4).Select(_ => AnalyzerTestHost.AnalyzeAsync(
+                source,
+                additionalSources: additional,
+                concurrentAnalysis: true,
+                cancellationToken: cancellationToken)));
+
+        foreach (var run in concurrentRuns)
+        {
+            AssertTelemetryShape(run.Telemetry);
+            Assert.Equal(expected, DiagnosticKeys(run.Diagnostics));
+            Assert.True(
+                run.Telemetry.ExecutionTime < MaxAnalyzerExecution,
+                $"Multi-file aliased analysis took {run.Telemetry.ExecutionTime}");
+        }
     }
 
     [Fact]
@@ -487,7 +926,8 @@ public sealed class PackageAndPerformanceTests
         string label,
         string source,
         long maxAllocationDeltaBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? maxAnalyzerExecution = null)
     {
         _ = await AnalyzerTestHost.AnalyzeAgainstControlAsync(
             source,
@@ -498,14 +938,15 @@ public sealed class PackageAndPerformanceTests
             EmptyAnalyzer.Instance,
             cancellationToken: cancellationToken);
         var outcome = measured.Analyzer;
+        var executionLimit = maxAnalyzerExecution ?? MaxAnalyzerExecution;
 
         AssertTelemetryShape(outcome.Telemetry);
         _output.WriteLine(
             $"{label} wall={outcome.WallClock.TotalMilliseconds:F0}ms exec={outcome.Telemetry.ExecutionTime.TotalMilliseconds:F0}ms analyzer-alloc={outcome.AllocatedBytes} control-alloc={measured.ControlAllocatedBytes} delta-alloc={measured.AllocationDeltaBytes} concurrent={outcome.Telemetry.Concurrent}");
         Assert.True(outcome.WallClock < MaxWallClock, $"{label} took {outcome.WallClock}");
         Assert.True(
-            outcome.Telemetry.ExecutionTime < MaxAnalyzerExecution,
-            $"{label} analyzer execution took {outcome.Telemetry.ExecutionTime}");
+            outcome.Telemetry.ExecutionTime < executionLimit,
+            $"{label} analyzer execution took {outcome.Telemetry.ExecutionTime} (limit {executionLimit})");
         Assert.True(
             measured.AllocationDeltaBytes < maxAllocationDeltaBytes,
             $"{label} allocation delta was {measured.AllocationDeltaBytes} bytes (limit {maxAllocationDeltaBytes}; analyzer {outcome.AllocatedBytes}; control {measured.ControlAllocatedBytes})");

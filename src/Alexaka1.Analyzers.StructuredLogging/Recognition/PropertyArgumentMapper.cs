@@ -9,6 +9,20 @@ internal static class PropertyArgumentMapper
         BoundTemplateArgument template,
         int holeCount)
     {
+        if (holeCount == 0)
+        {
+            return Array.Empty<ExpressionSyntax?>();
+        }
+
+        if (holeCount == 1 &&
+            arguments.Count == 2 &&
+            arguments[0].Ordinal == template.Ordinal &&
+            arguments[1].Ordinal > template.Ordinal &&
+            !(arguments[1].Parameter.IsParams && !arguments[1].ExpandedParamsElement))
+        {
+            return [arguments[1].Expression];
+        }
+
         var later = CollectLaterArguments(arguments, template);
         var result = new ExpressionSyntax?[holeCount];
         for (var i = 0; i < holeCount; i++)
@@ -41,6 +55,23 @@ internal static class PropertyArgumentMapper
         }
 
         return result;
+    }
+
+    public static int IndexOfArgument(
+        IReadOnlyList<BoundTemplateArgument> arguments,
+        BoundTemplateArgument template,
+        ArgumentSyntax targetArgument)
+    {
+        var later = CollectLaterArguments(arguments, template);
+        for (var i = 0; i < later.Count; i++)
+        {
+            if (later[i].Argument == targetArgument)
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private static List<BoundTemplateArgument> CollectLaterArguments(

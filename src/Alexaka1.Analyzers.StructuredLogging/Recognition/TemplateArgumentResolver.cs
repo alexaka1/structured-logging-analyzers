@@ -88,24 +88,127 @@ internal static class TemplateArgumentResolver
         IMethodSymbol method,
         CancellationToken cancellationToken)
     {
-        var results = new List<BoundTemplateArgument>(invocation.ArgumentList.Arguments.Count);
+        var arguments = invocation.ArgumentList.Arguments;
+        var results = new List<BoundTemplateArgument>(arguments.Count);
+        var parameters = method.Parameters;
+        if (parameters.Length == 0 || arguments.Count == 0)
+        {
+            return results;
+        }
+
+        var canUsePositionalFastPath = true;
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            var nameColon = arguments[i].NameColon;
+            if (nameColon is null)
+            {
+                continue;
+            }
+
+            if (i >= parameters.Length ||
+                parameters[i].IsParams ||
+                parameters[i].Name != nameColon.Name.Identifier.ValueText)
+            {
+                canUsePositionalFastPath = false;
+                break;
+            }
+        }
+
+        if (canUsePositionalFastPath)
+        {
+            var lastParam = parameters[parameters.Length - 1];
+            if (!lastParam.IsParams)
+            {
+                var count = Math.Min(arguments.Count, parameters.Length);
+                for (var i = 0; i < count; i++)
+                {
+                    results.Add(new BoundTemplateArgument(
+                        parameters[i],
+                        arguments[i],
+                        arguments[i].Expression,
+                        parameters[i].Ordinal));
+                }
+
+                return results;
+            }
+
+            if (arguments.Count != parameters.Length)
+            {
+                var fixedCount = Math.Min(arguments.Count, parameters.Length - 1);
+                for (var i = 0; i < fixedCount; i++)
+                {
+                    results.Add(new BoundTemplateArgument(
+                        parameters[i],
+                        arguments[i],
+                        arguments[i].Expression,
+                        parameters[i].Ordinal));
+                }
+
+                for (var i = parameters.Length - 1; i < arguments.Count; i++)
+                {
+                    results.Add(new BoundTemplateArgument(
+                        lastParam,
+                        arguments[i],
+                        arguments[i].Expression,
+                        lastParam.Ordinal,
+                        expandedParamsElement: true));
+                }
+
+                return results;
+            }
+
+            // Exactly one positional argument at the params position:
+            // non-null primitives/strings/anonymous objects cannot convert implicitly to an array params parameter.
+            var lastArgument = arguments[parameters.Length - 1];
+            if (lastParam.Type.TypeKind == TypeKind.Array &&
+                (SyntaxFilters.IsNonNullSimpleLiteral(lastArgument.Expression) ||
+                 lastArgument.Expression is AnonymousObjectCreationExpressionSyntax))
+            {
+                for (var i = 0; i < parameters.Length - 1; i++)
+                {
+                    results.Add(new BoundTemplateArgument(
+                        parameters[i],
+                        arguments[i],
+                        arguments[i].Expression,
+                        parameters[i].Ordinal));
+                }
+
+                results.Add(new BoundTemplateArgument(
+                    lastParam,
+                    lastArgument,
+                    lastArgument.Expression,
+                    lastParam.Ordinal,
+                    expandedParamsElement: true));
+                return results;
+            }
+        }
+
         var operation = model.GetOperation(invocation, cancellationToken);
         if (operation is IInvocationOperation invocationOp)
         {
             foreach (var argumentOp in invocationOp.Arguments)
             {
-                if (argumentOp.Parameter is null)
+                if (argumentOp.Parameter is null ||
+                    argumentOp.ArgumentKind == ArgumentKind.DefaultValue)
                 {
                     continue;
                 }
 
-                if (argumentOp.IsImplicit)
+                // Roslyn 4.12+ uses ArgumentKind.ParamCollection (4) alongside ParamArray (3);
+                // comparing against Explicit keeps the Roslyn 4.8 compile-time API floor.
+                if (argumentOp.ArgumentKind != ArgumentKind.Explicit && argumentOp.Parameter.IsParams)
                 {
-                    AddImplicitParamsElements(results, argumentOp);
+                    AddImplicitParamsElements(results, argumentOp, invocation.ArgumentList);
                     continue;
                 }
 
-                if (argumentOp.Syntax is not ArgumentSyntax argumentSyntax)
+                // Roslyn can mark explicitly supplied wrapped arguments (such as `ex!` or `("{A}.")`)
+                // as implicit with inner-expression syntax; recover the owning ArgumentSyntax only
+                // when it belongs directly to this invocation's argument list (skipping implicit receivers).
+                var argumentSyntax = argumentOp.Syntax as ArgumentSyntax
+                                     ?? argumentOp.Syntax.FirstAncestorOrSelf<ArgumentSyntax>()
+                                     ?? UnwrapExpression(argumentOp.Value)?.FirstAncestorOrSelf<ArgumentSyntax>();
+                if (argumentSyntax is null || !ReferenceEquals(argumentSyntax.Parent, invocation.ArgumentList))
                 {
                     continue;
                 }
@@ -122,7 +225,6 @@ internal static class TemplateArgumentResolver
 
         // Fallback when IOperation is unavailable: match by name then by position.
         var used = new HashSet<int>();
-        var arguments = invocation.ArgumentList.Arguments;
         for (var i = 0; i < arguments.Count; i++)
         {
             var argument = arguments[i];
@@ -201,7 +303,8 @@ internal static class TemplateArgumentResolver
 
     private static void AddImplicitParamsElements(
         List<BoundTemplateArgument> results,
-        IArgumentOperation argumentOp)
+        IArgumentOperation argumentOp,
+        ArgumentListSyntax argumentList)
     {
         if (argumentOp.Parameter is not { IsParams: true })
         {
@@ -209,36 +312,65 @@ internal static class TemplateArgumentResolver
         }
 
         var value = argumentOp.Value;
-        if (value is IConversionOperation conversion)
+        while (value is IConversionOperation conversion)
         {
             value = conversion.Operand;
         }
 
-        if (value is not IArrayCreationOperation { Initializer: { } initializer })
+        // For array params, elements live in the initializer; for C# 13 params collections
+        // (such as NLog 6 `params ReadOnlySpan<object?>`), they are direct ChildOperations.
+        // Using ChildOperations keeps the Roslyn 4.8 compile-time API floor.
+        IOperation elementContainer;
+        if (value is IArrayCreationOperation arrayCreation)
         {
-            return;
+            if (arrayCreation.Initializer is null)
+            {
+                return;
+            }
+
+            elementContainer = arrayCreation.Initializer;
+        }
+        else
+        {
+            elementContainer = value;
         }
 
-        var expanded = new List<BoundTemplateArgument>(initializer.ElementValues.Length);
-        foreach (var element in initializer.ElementValues)
+        var expanded = new List<BoundTemplateArgument>();
+        foreach (var element in elementContainer.ChildOperations)
         {
-            var expression = UnwrapExpression(element);
-            var argumentSyntax = expression?.FirstAncestorOrSelf<ArgumentSyntax>();
-            if (argumentSyntax is null)
+            if (!TryBindExpandedElement(element, argumentOp.Parameter, argumentList, out var bound))
             {
                 // Skipping a hole would shift later indexes onto the wrong arguments.
                 return;
             }
 
-            expanded.Add(new BoundTemplateArgument(
-                argumentOp.Parameter,
-                argumentSyntax,
-                argumentSyntax.Expression,
-                argumentOp.Parameter.Ordinal,
-                expandedParamsElement: true));
+            expanded.Add(bound);
         }
 
         results.AddRange(expanded);
+    }
+
+    private static bool TryBindExpandedElement(
+        IOperation element,
+        IParameterSymbol parameter,
+        ArgumentListSyntax argumentList,
+        out BoundTemplateArgument bound)
+    {
+        var expression = UnwrapExpression(element);
+        var argumentSyntax = expression?.FirstAncestorOrSelf<ArgumentSyntax>();
+        if (argumentSyntax is null || !ReferenceEquals(argumentSyntax.Parent, argumentList))
+        {
+            bound = default;
+            return false;
+        }
+
+        bound = new BoundTemplateArgument(
+            parameter,
+            argumentSyntax,
+            argumentSyntax.Expression,
+            parameter.Ordinal,
+            expandedParamsElement: true);
+        return true;
     }
 
     private static ExpressionSyntax? UnwrapExpression(IOperation element)

@@ -18,13 +18,12 @@ internal readonly struct LoggerMessageTemplate
 
 internal static class LoggerMessageAttributeReader
 {
-    public static bool TryGet(
+    public static bool TryFindAttributeForDeclaration(
         IMethodSymbol method,
+        MethodDeclarationSyntax methodDecl,
         KnownSymbols known,
-        CancellationToken cancellationToken,
-        out LoggerMessageTemplate template)
+        out AttributeData attributeData)
     {
-        template = default;
         foreach (var attribute in method.GetAttributes())
         {
             if (!LoggerMessageParameterMapper.IsLoggerMessageAttribute(attribute.AttributeClass, known))
@@ -32,18 +31,100 @@ internal static class LoggerMessageAttributeReader
                 continue;
             }
 
-            var syntax = attribute.ApplicationSyntaxReference?.GetSyntax(cancellationToken) as AttributeSyntax;
-            if (syntax is null)
+            var syntaxRef = attribute.ApplicationSyntaxReference;
+            if (syntaxRef is null)
             {
                 continue;
             }
 
-            var expression = FindMessageExpression(attribute, syntax);
-            template = new LoggerMessageTemplate(syntax, expression);
+            if (syntaxRef.SyntaxTree != methodDecl.SyntaxTree ||
+                !methodDecl.Span.Contains(syntaxRef.Span.Start))
+            {
+                attributeData = null!;
+                return false;
+            }
+
+            attributeData = attribute;
             return true;
         }
 
+        attributeData = null!;
         return false;
+    }
+
+    public static bool TryReadConstantMessage(AttributeData attribute, out string? message)
+    {
+        foreach (var named in attribute.NamedArguments)
+        {
+            if (named.Key == "Message")
+            {
+                return TryReadStringConstant(named.Value, out message);
+            }
+        }
+
+        var ctor = attribute.AttributeConstructor;
+        if (ctor is null)
+        {
+            message = null;
+            return false;
+        }
+
+        var parameters = ctor.Parameters;
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            if (string.Equals(parameters[i].Name, "message", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i >= attribute.ConstructorArguments.Length)
+                {
+                    message = null;
+                    return true;
+                }
+
+                return TryReadStringConstant(attribute.ConstructorArguments[i], out message);
+            }
+        }
+
+        message = null;
+        return true;
+    }
+
+    private static bool TryReadStringConstant(TypedConstant constant, out string? message)
+    {
+        if (constant.Kind is TypedConstantKind.Array or TypedConstantKind.Error)
+        {
+            message = null;
+            return false;
+        }
+
+        if (constant.IsNull)
+        {
+            message = null;
+            return true;
+        }
+
+        if (constant.Kind == TypedConstantKind.Primitive && constant.Value is string text)
+        {
+            message = text;
+            return true;
+        }
+
+        message = null;
+        return false;
+    }
+
+    public static bool TryCreateTemplate(
+        AttributeData attribute,
+        CancellationToken cancellationToken,
+        out LoggerMessageTemplate template)
+    {
+        if (attribute.ApplicationSyntaxReference?.GetSyntax(cancellationToken) is not AttributeSyntax syntax)
+        {
+            template = default;
+            return false;
+        }
+
+        template = new LoggerMessageTemplate(syntax, FindMessageExpression(attribute, syntax));
+        return true;
     }
 
     private static ExpressionSyntax? FindMessageExpression(AttributeData data, AttributeSyntax syntax)
