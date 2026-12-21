@@ -244,7 +244,7 @@ public sealed class PackageVersionMatrixTests
     }
 
     [Fact]
-    public void Matrix_includes_test_project_pins()
+    public void Matrix_covers_default_host_libraries()
     {
         Assert.Contains(
             PackageVersionMatrix.TestProjectVersion(PackageVersionMatrix.SerilogId),
@@ -252,9 +252,9 @@ public sealed class PackageVersionMatrixTests
         Assert.Contains(
             PackageVersionMatrix.TestProjectVersion(PackageVersionMatrix.NLogId),
             PackageVersionMatrix.NLog);
-        Assert.Contains(
-            PackageVersionMatrix.TestProjectVersion(PackageVersionMatrix.MelId),
-            PackageVersionMatrix.MicrosoftExtensionsLogging);
+        var loggingVersion = typeof(Microsoft.Extensions.Logging.ILogger).Assembly.GetName().Version!;
+        Assert.Contains(PackageVersionMatrix.MicrosoftExtensionsLogging,
+            version => Version.Parse(version).Major == loggingVersion.Major);
         Assert.Contains(
             PackageVersionMatrix.TestProjectVersion(PackageVersionMatrix.ZLoggerId),
             PackageVersionMatrix.ZLoggerFormatString);

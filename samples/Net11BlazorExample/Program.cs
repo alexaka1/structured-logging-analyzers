@@ -1,4 +1,4 @@
-using Net10BlazorExample.Components;
+using Net11BlazorExample.Components;
 
 var builder = WebApplication.CreateBuilder(args);
 

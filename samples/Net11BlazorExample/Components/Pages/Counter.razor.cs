@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging;
 
-namespace Net10BlazorExample.Components.Pages;
+namespace Net11BlazorExample.Components.Pages;
 
 public partial class Counter
 {

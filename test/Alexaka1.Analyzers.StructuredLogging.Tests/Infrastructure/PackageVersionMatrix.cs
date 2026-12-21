@@ -4,10 +4,9 @@ namespace Alexaka1.Analyzers.StructuredLogging.Tests.Infrastructure;
 
 /// <summary>
 /// Consumer library versions compiled as metadata references for analyzer tests.
-/// The test project still PackageReferences a single current version for
-/// <c>typeof</c>-based default hosts; this matrix restores additional versions
-/// without loading them into the test process. The current pin is read from
-/// that test project so minor/patch Renovate bumps stay in the matrix.
+/// The default host gets Microsoft.Extensions.Logging.Abstractions from .NET 11.
+/// Other logging libraries use the test project's package pins so minor/patch
+/// Renovate bumps stay in the matrix.
 /// <c>*Latest</c> is the always-run latest-stable suite (including majors).
 /// Renovate's regex manager owns those constants. Historical floors stay here.
 /// </summary>
@@ -31,10 +30,12 @@ internal static class PackageVersionMatrix
     public const string NLogLatest = "6.2.2";
 
     public const string Mel6 = "6.0.0";
+    public const string Mel8 = "8.0.3";
     public const string Mel9 = "9.0.0";
+    public const string Mel10 = "10.0.16";
 
     // renovate: datasource=nuget depName=Microsoft.Extensions.Logging.Abstractions
-    public const string MelLatest = "10.0.16";
+    public const string MelLatest = "11.0.1";
 
     public const string ZLogger2 = "2.5.10";
 
@@ -45,7 +46,7 @@ internal static class PackageVersionMatrix
 
     public static string[] NLog => Unique(NLog4, TestProjectVersion(NLogId), NLog6, NLogLatest);
 
-    public static string[] MicrosoftExtensionsLogging => Unique(Mel6, TestProjectVersion(MelId), Mel9, MelLatest);
+    public static string[] MicrosoftExtensionsLogging => Unique(Mel6, Mel8, Mel9, Mel10, MelLatest);
 
     public static string[] ZLoggerFormatString => Unique(TestProjectVersion(ZLoggerId));
 
@@ -76,7 +77,7 @@ internal static class PackageVersionMatrix
         {
             var id = (string?)reference.Attribute("Include");
             var version = (string?)reference.Attribute("Version");
-            if (id is SerilogId or NLogId or MelId or ZLoggerId && !string.IsNullOrEmpty(version))
+            if (id is SerilogId or NLogId or ZLoggerId && !string.IsNullOrEmpty(version))
             {
                 pins[id] = version;
             }

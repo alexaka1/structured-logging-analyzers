@@ -188,7 +188,7 @@ public sealed class PackageAndPerformanceTests
              <Project Sdk="Microsoft.NET.Sdk">
                <PropertyGroup>
                  <OutputType>Exe</OutputType>
-                 <TargetFramework>net10.0</TargetFramework>
+                 <TargetFramework>net11.0</TargetFramework>
                  <ImplicitUsings>enable</ImplicitUsings>
                  <Nullable>enable</Nullable>
                  <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
@@ -238,7 +238,7 @@ public sealed class PackageAndPerformanceTests
             var diagnostics = ParseActiveAaslDiagnostics(sarifPath);
             Assert.Contains(diagnostics, diagnostic => diagnostic.RuleId == "AASL0009");
 
-            var outputDirectory = Path.Combine(consumer.DirectoryPath, "bin", "Release", "net10.0");
+            var outputDirectory = Path.Combine(consumer.DirectoryPath, "bin", "Release", "net11.0");
             Assert.True(Directory.Exists(outputDirectory), "Consumer build did not produce an output directory.");
             var outputDlls = Directory.GetFiles(outputDirectory, "*.dll", SearchOption.AllDirectories);
             Assert.Contains(outputDlls, path =>
@@ -276,7 +276,7 @@ public sealed class PackageAndPerformanceTests
              <Project Sdk="Microsoft.NET.Sdk">
                <PropertyGroup>
                  <OutputType>Library</OutputType>
-                 <TargetFramework>net10.0</TargetFramework>
+                 <TargetFramework>net11.0</TargetFramework>
                  <ImplicitUsings>enable</ImplicitUsings>
                  <Nullable>enable</Nullable>
                  <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
@@ -354,7 +354,7 @@ public sealed class PackageAndPerformanceTests
              <Project Sdk="Microsoft.NET.Sdk">
                <PropertyGroup>
                  <OutputType>Exe</OutputType>
-                 <TargetFramework>net10.0</TargetFramework>
+                 <TargetFramework>net11.0</TargetFramework>
                  <ImplicitUsings>enable</ImplicitUsings>
                  <Nullable>enable</Nullable>
                </PropertyGroup>
@@ -872,10 +872,10 @@ public sealed class PackageAndPerformanceTests
     }
 
     [Theory]
-    [InlineData("samples/Net10Example/Net10Example.csproj", "samples/Net10Example/bin/Release/net10.0",
-        "Net10Example.dll")]
-    [InlineData("samples/Net10BlazorExample/Net10BlazorExample.csproj",
-        "samples/Net10BlazorExample/bin/Release/net10.0", "Net10BlazorExample.dll")]
+    [InlineData("samples/Net11Example/Net11Example.csproj", "samples/Net11Example/bin/Release/net11.0",
+        "Net11Example.dll")]
+    [InlineData("samples/Net11BlazorExample/Net11BlazorExample.csproj",
+        "samples/Net11BlazorExample/bin/Release/net11.0", "Net11BlazorExample.dll")]
     [InlineData("samples/NetStandard20Example/NetStandard20Example.csproj",
         "samples/NetStandard20Example/bin/Release/netstandard2.0", "NetStandard20Example.dll")]
     [InlineData("samples/Net472Example/Net472Example.csproj", "samples/Net472Example/bin/Release/net472",
