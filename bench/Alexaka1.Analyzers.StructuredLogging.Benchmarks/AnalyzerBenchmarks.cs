@@ -4,127 +4,80 @@ using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Order;
 
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Alexaka1.Analyzers.StructuredLogging.Benchmarks;
 
-public abstract class AnalyzerBenchmarkBase
-{
-    private ImmutableArray<DiagnosticAnalyzer> _baselineAnalyzers;
-    private ImmutableArray<DiagnosticAnalyzer> _currentAnalyzers;
-    private ImmutableArray<DiagnosticAnalyzer> _noop4Analyzers;
-    private CompilationWithAnalyzersOptions _options = null!;
-
-    public static IEnumerable<string> WorkloadNames => Workloads.AllNames;
-
-    [ParamsSource(nameof(WorkloadNames))]
-    public string Workload { get; set; } = null!;
-
-    protected ImmutableArray<MetadataReference> References { get; private set; }
-
-    protected ImmutableArray<SyntaxTree> Trees { get; private set; }
-
-    [GlobalSetup]
-    public virtual void GlobalSetup()
-    {
-        References = Workloads.CreateReferences();
-        Trees = Workloads.CreateTrees(Workload);
-
-        var baseline = AnalyzerLoader.TryLoadBaseline($"Baseline_{GetType().Name}");
-        _baselineAnalyzers = baseline is not null
-            ? ImmutableArray.Create(baseline)
-            : ImmutableArray<DiagnosticAnalyzer>.Empty;
-        _currentAnalyzers = ImmutableArray.Create(AnalyzerLoader.LoadCurrent($"Current_{GetType().Name}"));
-        _noop4Analyzers = ImmutableArray.Create<DiagnosticAnalyzer>(NoOp4Analyzer.Instance);
-
-        _options = new CompilationWithAnalyzersOptions(
-            new AnalyzerOptions(ImmutableArray<AdditionalText>.Empty),
-            onAnalyzerException: static (exception, _, _) => throw exception,
-            concurrentAnalysis: false,
-            logAnalyzerExecutionTime: false);
-    }
-
-    protected abstract CSharpCompilation GetCompilation();
-
-    protected Task<int> RunBaselineAsync()
-    {
-        if (_baselineAnalyzers.IsEmpty)
-        {
-            throw new InvalidOperationException(
-                $"Baseline benchmark requires --baseline <path> or {AnalyzerLoader.BaselineEnvVar}.");
-        }
-
-        return RunAsync(_baselineAnalyzers);
-    }
-
-    protected Task<int> RunCurrentAsync() => RunAsync(_currentAnalyzers);
-
-    protected Task<int> RunNoOp4Async() => RunAsync(_noop4Analyzers);
-
-    private async Task<int> RunAsync(ImmutableArray<DiagnosticAnalyzer> analyzers)
-    {
-        var compilation = GetCompilation();
-        var compilationWithAnalyzers = compilation.WithAnalyzers(analyzers, _options);
-        var diagnostics = await compilationWithAnalyzers
-            .GetAnalyzerDiagnosticsAsync(CancellationToken.None)
-            .ConfigureAwait(false);
-        return diagnostics.Length;
-    }
-}
-
 /// <summary>
-/// Measures analyzer execution on a fresh <see cref="CSharpCompilation"/> per invocation
-/// (reusing pre-parsed immutable syntax trees and metadata references). Calls
-/// <see cref="CompilationWithAnalyzers.GetAnalyzerDiagnosticsAsync"/> so Roslyn only binds
-/// what the analyzer itself queries.
+/// Each benchmark case runs in its own BenchmarkDotNet process, and the per-target setups load
+/// only the analyzer that case measures.
 /// </summary>
 [MemoryDiagnoser]
 [MedianColumn]
 [Orderer(SummaryOrderPolicy.Declared)]
-public class FreshCompilationBenchmarks : AnalyzerBenchmarkBase
+public abstract class AnalyzerBenchmarks
 {
-    protected override CSharpCompilation GetCompilation() => Workloads.CreateCompilation(Trees, References);
+    private ImmutableArray<DiagnosticAnalyzer> _analyzers;
+
+    public static IEnumerable<string> WorkloadNames => Workloads.Names;
+
+    [ParamsSource(nameof(WorkloadNames))] public string Workload { get; set; } = null!;
+
+    internal Workload Input { get; private set; } = null!;
+
+    [GlobalSetup(Target = nameof(Baseline))]
+    public void SetupBaseline() => Setup(AnalyzerLoader.LoadBaseline());
+
+    [GlobalSetup(Target = nameof(Current))]
+    public void SetupCurrent() => Setup(AnalyzerLoader.LoadCurrent());
+
+    [GlobalSetup(Target = nameof(NoOp4Floor))]
+    public void SetupNoOp4Floor() => Setup(new NoOp4Analyzer());
 
     [Benchmark(Baseline = true)]
-    public Task<int> Baseline() => RunBaselineAsync();
+    public Task<int> Baseline() => RunAsync(_analyzers);
 
     [Benchmark]
-    public Task<int> Current() => RunCurrentAsync();
+    public Task<int> Current() => RunAsync(_analyzers);
 
     [Benchmark]
-    public Task<int> NoOp4Floor() => RunNoOp4Async();
+    public Task<int> NoOp4Floor() => RunAsync(_analyzers);
+
+    protected virtual void Setup(DiagnosticAnalyzer analyzer)
+    {
+        Input = Workloads.Create(Workload);
+        _analyzers = [analyzer];
+    }
+
+    protected abstract Task<int> RunAsync(ImmutableArray<DiagnosticAnalyzer> analyzers);
 }
 
 /// <summary>
-/// Measures analyzer execution on an already-compiled <see cref="CSharpCompilation"/> whose
-/// declarations and symbols have been built once during setup (modeling <c>dotnet build</c>
-/// or an active IDE compilation where the compiler already owns symbol resolution).
-/// Each invocation still runs a fresh <see cref="CompilationWithAnalyzers"/> driver and
-/// per-tree <see cref="SemanticModel"/>.
+/// <c>dotnet build</c> cost: a new compilation per operation with compiler diagnostics and the
+/// analyzer driven together, so the result is dominated by compiler binding. Read
+/// <c>Current - NoOp4Floor</c> as the analyzer's share of build time and allocations.
 /// </summary>
-[MemoryDiagnoser]
-[MedianColumn]
-[Orderer(SummaryOrderPolicy.Declared)]
-public class PreBoundCompilationBenchmarks : AnalyzerBenchmarkBase
+public class BuildBenchmarks : AnalyzerBenchmarks
 {
-    private CSharpCompilation _compilation = null!;
+    protected override async Task<int> RunAsync(ImmutableArray<DiagnosticAnalyzer> analyzers) =>
+        (await AnalyzerRunner.BuildAsync(Input, analyzers).ConfigureAwait(false)).Length;
+}
 
-    public override void GlobalSetup()
+/// <summary>
+/// IDE cost per edit: semantic analysis of one document through a new
+/// <see cref="CompilationWithAnalyzers"/> over the same project compilation. Includes the
+/// analyzer's compilation-start work, which the IDE repeats for every new compilation snapshot.
+/// </summary>
+public class IdeDocumentBenchmarks : AnalyzerBenchmarks
+{
+    private Compilation _projectCompilation = null!;
+
+    protected override void Setup(DiagnosticAnalyzer analyzer)
     {
-        base.GlobalSetup();
-        _compilation = Workloads.CreateCompilation(Trees, References);
-        _ = _compilation.GetDiagnostics();
+        base.Setup(analyzer);
+        _projectCompilation = Input.CreateCompilation();
     }
 
-    protected override CSharpCompilation GetCompilation() => _compilation;
-
-    [Benchmark(Baseline = true)]
-    public Task<int> Baseline() => RunBaselineAsync();
-
-    [Benchmark]
-    public Task<int> Current() => RunCurrentAsync();
-
-    [Benchmark]
-    public Task<int> NoOp4Floor() => RunNoOp4Async();
+    protected override async Task<int> RunAsync(ImmutableArray<DiagnosticAnalyzer> analyzers) =>
+        (await AnalyzerRunner.AnalyzeDocumentAsync(_projectCompilation, Input, analyzers).ConfigureAwait(false)).Length;
 }

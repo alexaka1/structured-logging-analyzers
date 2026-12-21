@@ -131,18 +131,20 @@ the new numbers on a warmed Release run, then update the constants in
 
 ## Benchmarks
 
-`PackageAndPerformanceTests` are coarse CI regression gates, not steady-state
-benchmarks. For performance work and before/after comparisons, run the
-BenchmarkDotNet project under
+`PackageAndPerformanceTests` are coarse CI regression gates, not
+benchmarks. Back performance claims with the BenchmarkDotNet project under
 `bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks`:
 
-```shell
-dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --verify
-dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --filter '*'
-```
+- `BuildBenchmarks` measures `dotnet build`: compiler diagnostics and the
+  analyzer together on a new compilation. Compiler binding dominates, so
+  report `Current - NoOp4Floor`, not the raw ratio alone.
+- `IdeDocumentBenchmarks` measures semantic analysis of one document per
+  edit, including the analyzer's compilation-start work.
+- `--telemetry` samples `AnalyzerTelemetryInfo.ExecutionTime`, the time spent
+  inside analyzer callbacks.
 
-Pass `--baseline <path-to-baseline-dll>` to compare a baseline build (for
-example, `origin/main` built from a temporary worktree) against the current
-branch in isolated `AssemblyLoadContext`s. See
-`bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks/README.md` for full
-instructions.
+Every operation uses a new `CompilationWithAnalyzers`, because a reused
+instance serves repeated requests from its cache without running the
+analyzer. `--verify` checks this, the telemetry shape above, and diagnostic
+parity with `--baseline <dll>`. See the project's `README.md` for the A/B
+procedure against `origin/main`.

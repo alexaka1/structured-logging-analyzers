@@ -1,65 +1,64 @@
 # Structured Logging Analyzer Benchmarks
 
-BenchmarkDotNet suite for measuring real steady-state analyzer execution time and memory allocations.
+BenchmarkDotNet suite for analyzer time and allocations in the two places the analyzer runs: `dotnet build` and the IDE. `PackageAndPerformanceTests` remain the coarse CI gates; use this project for before/after comparisons.
 
-This complements `PackageAndPerformanceTests`: the xUnit tests act as coarse CI regression gates, while this project measures warmed steady-state performance with proper JIT tiering, `[MemoryDiagnoser]`, and isolated A/B comparisons against a baseline build.
+## What each mode measures
 
-## Suites
+Every operation builds a new `CompilationWithAnalyzers`. Roslyn's `AnalysisResultBuilder` records which analyzers have completed for each file, and a second request for the same scope on the same instance returns the stored diagnostics without running any callback. `--verify` proves this on every workload: a reused instance runs zero callbacks on its second request, while each benchmark operation runs the full count.
 
-- **`FreshCompilationBenchmarks`** — Creates a fresh `CSharpCompilation` per invocation (reusing immutable pre-parsed syntax trees and metadata references) and calls `CompilationWithAnalyzers.GetAnalyzerDiagnosticsAsync`. Roslyn only binds what the analyzer itself queries.
-- **`PreBoundCompilationBenchmarks`** — Builds declarations and symbols once in `[GlobalSetup]` (`_compilation.GetDiagnostics()`), then runs a fresh `CompilationWithAnalyzers` driver and per-tree `SemanticModel` per invocation, modeling `dotnet build` or an active IDE compilation.
-- **`--telemetry`** — Measures Roslyn's `AnalyzerTelemetryInfo.ExecutionTime` (pure time inside analyzer callbacks) across warmed, order-rotated interleaved iterations for both modes.
+- **`BuildBenchmarks`** (`dotnet build`): a new `CSharpCompilation` per operation over pre-parsed trees, then `CompilationWithAnalyzers.GetAllDiagnosticsAsync` with concurrent analysis, the same shape `csc` uses. Compiler binding is always paid, even by an analyzer that registers no actions, so the numbers are dominated by the compiler. Read `Current - NoOp4Floor` as the analyzer's share of build time and allocations. Metadata references stay warm across operations, as in the compiler server.
+- **`IdeDocumentBenchmarks`** (one IDE edit): `GetAnalyzerSemanticDiagnosticsAsync` for one document through a new `CompilationWithAnalyzers` over a reused project compilation, sequential like the IDE's per-document executor. Roslyn forks the compilation for each request, so the document's method bodies are rebound every operation. The declaration table and metadata symbols are shared across forks, as they are between IDE snapshots. The analyzer's compilation-start work (`KnownSymbols.Resolve`) is included because the IDE repeats it for every new compilation.
+- **`--telemetry`**: `AnalyzerTelemetryInfo.ExecutionTime`, the time spent inside the analyzer's callbacks, in a compilation mode and a document mode. It includes binding the analyzer's semantic-model queries trigger and excludes compiler and driver work. Analyzers are interleaved in rotating order. Timing benchmarks never enable `logAnalyzerExecutionTime`, because it adds a stopwatch per callback.
 
-Each suite compares:
+Each class compares:
 
-- **`Baseline`** *(when `--baseline <dll>` or `AASL_BASELINE_ANALYZER` is provided)* — A baseline `Alexaka1.Analyzers.StructuredLogging.dll` loaded in an isolated `AssemblyLoadContext`.
-- **`Current`** — The working tree's `Alexaka1.Analyzers.StructuredLogging.dll` loaded via the same `AssemblyLoadContext` path for symmetry.
-- **`NoOp4Floor`** — A no-op analyzer with the exact same registration shape (1 compilation-start action, 4 syntax-node actions) to separate Roslyn driver overhead from analyzer work.
+- **`Baseline`** (only with `--baseline <dll>`): the ratio baseline.
+- **`Current`**: this checkout's analyzer.
+- **`NoOp4Floor`**: an analyzer with the same registration shape (one compilation-start action, four syntax-node actions) and empty callbacks. Without `--baseline`, compare `Current` with it directly.
+
+`Baseline` and `Current` load the same way, each into its own `AssemblyLoadContext` that shares Roslyn with the default context. The benchmark never references analyzer types, so neither copy shares static state with the other. Each BenchmarkDotNet case runs in its own process and loads only the analyzer it measures. `--baseline` rejects a DLL whose MVID matches the current build.
+
+Roslyn skips binding entirely when no analyzer registers an event-driven action. On `NoLoggingLibrary_4k` the analyzer registers none, so in `IdeDocumentBenchmarks` and `--telemetry` `Current` is expected to beat `NoOp4Floor`, which always registers four.
 
 ## Workloads
 
-| Workload | Description | Expected AASL diagnostics |
+| Workload | Surface | AASL diagnostics |
 |---|---|---:|
-| `Unrelated_4k` | 4,000 `Console.WriteLine` calls | 0 |
-| `Attributed_3k` | 3,000 `[Obsolete]` methods + 1 `[LoggerMessage]` method | 0 |
-| `GenericCtors_3k` | 3,000 constructors with `List<int>`, `int?`, `IEnumerable<string>` + 1 `ILogger<Logged>` | 0 |
-| `LoggerMsgConst_480` | 480 `[LoggerMessage]` partial methods using private `const` templates | 0 |
-| `Logging_500_Clean` | 500 clean Serilog `Information` calls with unique named holes | 0 |
-| `Logging_500_Diagnostics` | 500 mixed MEL/Serilog/NLog calls triggering `AASL0001`, `AASL0005`, `AASL0009`, `AASL0011` | 1,000 |
-| `MultiFileAlias_16` | 17 files with cross-file `global using` aliases for `ILogger<T>` and `[LoggerMessage]` | 48 |
+| `Unrelated_4k` | 4,000 non-logging statements in 200 methods: `Console.WriteLine` and `string.Format` with string templates, `StringBuilder` chains, LINQ lambdas, `TryGetValue` | 0 |
+| `NoLoggingLibrary_4k` | The same source with platform references only; zero syntax-node actions | 0 |
+| `AttributedMethods_3k` | 3,000 methods with `[Obsolete]`, `[MethodImpl]`, `[Conditional]` + one `[LoggerMessage]` | 0 |
+| `Constructors_3k` | Constructors, primary-constructor classes and structs, records, record structs + `ILogger<T>` in a constructor and a primary constructor | 0 |
+| `LoggerMessageConst_480` | 480 `[LoggerMessage]` methods with private `const` templates | 0 |
+| `Logging_500_Clean` | Serilog, MEL, NLog, ZLogger, `ForContext<T>`, `PushProperty`, `BeginScope`, `LoggerMessage.Define`, `DefineScope` | 0 |
+| `Logging_550_Diagnostics` | One call per rule: AASL0001–AASL0011 plus named, reordered arguments | 650 |
+| `Project_16Files` | 18 trees: cross-file `global using` aliases, an `<auto-generated/>` tree, primary-constructor `ILogger<T>`, `.editorconfig` with `ignored_properties_regex` and `property_naming`. The IDE mode analyzes `Service8.cs` | 48 |
+
+The `[LoggerMessage]` generator does not run, so its partials carry CS8795. `--verify` allows only that error.
 
 ## Running
 
-### 1. Fast verification (parity + telemetry shape)
-
 ```sh
+# Workloads compile, telemetry shape, cache avoidance, document/build parity
 dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --verify
-```
 
-### 2. Benchmark current working tree
-
-```sh
+# Current vs NoOp4Floor
 dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --filter '*'
 ```
 
-### 3. A/B benchmark against `origin/main`
-
-Build the baseline analyzer in a temporary detached worktree, remove the worktree before measuring, then pass the baseline DLL via `--baseline`:
+A/B against `origin/main`. Remove the worktree before measuring:
 
 ```sh
 BASELINE_DIR="$(mktemp -d)"
 git worktree add --detach "$BASELINE_DIR/src" origin/main
 dotnet build "$BASELINE_DIR/src/src/Alexaka1.Analyzers.StructuredLogging/Analyzer.csproj" -c Release -o "$BASELINE_DIR/bin"
 git worktree remove --force "$BASELINE_DIR/src"
+BASELINE="$BASELINE_DIR/bin/Alexaka1.Analyzers.StructuredLogging.dll"
 
-# Verify assembly isolation and exact diagnostic parity first:
-dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --baseline "$BASELINE_DIR/bin/Alexaka1.Analyzers.StructuredLogging.dll" --verify
-
-# Run BenchmarkDotNet (on a quiet machine):
-dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --baseline "$BASELINE_DIR/bin/Alexaka1.Analyzers.StructuredLogging.dll" --filter '*'
-
-# Optional: measure warmed AnalyzerTelemetryInfo.ExecutionTime:
-dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --baseline "$BASELINE_DIR/bin/Alexaka1.Analyzers.StructuredLogging.dll" --telemetry
+dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --baseline "$BASELINE" --verify
+dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --baseline "$BASELINE" --filter '*' --artifacts "$BASELINE_DIR/bdn"
+dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --baseline "$BASELINE" --telemetry
 
 rm -rf "$BASELINE_DIR"
 ```
+
+`--verify` warns, but does not fail, when the baseline reports different diagnostics, because the two builds then do different work. A full A/B run is 48 cases with 5 warmup and 20 measured iterations each; narrow it with `--filter '*IdeDocumentBenchmarks*'`.

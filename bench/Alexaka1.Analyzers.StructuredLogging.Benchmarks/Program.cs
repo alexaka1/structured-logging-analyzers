@@ -3,6 +3,7 @@ using System.Globalization;
 using BenchmarkDotNet.Columns;
 using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Filters;
+using BenchmarkDotNet.Jobs;
 using BenchmarkDotNet.Reports;
 using BenchmarkDotNet.Running;
 
@@ -10,14 +11,14 @@ namespace Alexaka1.Analyzers.StructuredLogging.Benchmarks;
 
 public static class Program
 {
-    public static int Main(string[] args)
+    public static async Task<int> Main(string[] args)
     {
         var verify = false;
         var telemetry = false;
         var warmup = 10;
         var iterations = 30;
         string? baselinePath = null;
-        var bdnArgs = new List<string>(args.Length);
+        var benchmarkArgs = new List<string>(args.Length);
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -29,85 +30,83 @@ public static class Program
                 case "--telemetry":
                     telemetry = true;
                     break;
-                case "--baseline":
-                    if (i + 1 >= args.Length)
-                    {
-                        Console.Error.WriteLine("Missing path after --baseline.");
-                        return 1;
-                    }
-
-                    baselinePath = args[++i];
+                case "--baseline" when i + 1 < args.Length:
+                    baselinePath = Path.GetFullPath(args[++i]);
                     break;
-                case "--warmup":
-                    if (i + 1 >= args.Length ||
-                        !int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out warmup))
-                    {
-                        Console.Error.WriteLine("Invalid integer after --warmup.");
-                        return 1;
-                    }
-
+                case "--warmup" when i + 1 < args.Length &&
+                                     int.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture,
+                                         out warmup):
+                    i++;
                     break;
-                case "--iterations":
-                    if (i + 1 >= args.Length ||
-                        !int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out iterations))
-                    {
-                        Console.Error.WriteLine("Invalid integer after --iterations.");
-                        return 1;
-                    }
-
+                case "--iterations" when i + 1 < args.Length &&
+                                         int.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture,
+                                             out iterations) &&
+                                         iterations >= 30:
+                    i++;
                     break;
+                case "--baseline" or "--warmup" or "--iterations":
+                    Console.Error.WriteLine($"Invalid value for {args[i]}. Run with --bench-help for usage.");
+                    return 1;
                 case "--bench-help":
                     PrintUsage();
                     return 0;
                 default:
-                    bdnArgs.Add(args[i]);
+                    benchmarkArgs.Add(args[i]);
                     break;
             }
         }
 
         if (baselinePath is not null)
         {
-            var fullPath = Path.GetFullPath(baselinePath);
-            if (!File.Exists(fullPath))
+            if (!File.Exists(baselinePath))
             {
-                Console.Error.WriteLine($"Baseline analyzer assembly not found: {fullPath}");
+                Console.Error.WriteLine($"Baseline analyzer assembly not found: {baselinePath}");
                 return 1;
             }
 
-            // Inherited by BenchmarkDotNet child benchmark processes.
-            Environment.SetEnvironmentVariable(AnalyzerLoader.BaselineEnvVar, fullPath);
+            if (AnalyzerLoader.ReadMvid(baselinePath) == AnalyzerLoader.ReadMvid(AnalyzerLoader.CurrentPath))
+            {
+                Console.Error.WriteLine($"Baseline '{baselinePath}' is the same build as the current analyzer.");
+                return 1;
+            }
         }
+
+        // Always overwrite, so a stale value from the shell cannot select a baseline implicitly.
+        Environment.SetEnvironmentVariable(AnalyzerLoader.BaselineEnvVar, baselinePath);
 
         if (verify)
         {
-            TelemetryRunner.Verify();
+            await Verifier.RunAsync().ConfigureAwait(false);
             return 0;
         }
 
         if (telemetry)
         {
-            TelemetryRunner.RunTelemetry(warmup, iterations);
+            await TelemetryRunner.RunAsync(warmup, iterations).ConfigureAwait(false);
             return 0;
         }
 
-        var hasBaseline = AnalyzerLoader.GetConfiguredBaselinePath() is not null;
+        // Operations take milliseconds to seconds. A fixed, modest iteration count keeps a full
+        // run near ten minutes; BenchmarkDotNet's pilot still picks invocations per iteration.
         var config = DefaultConfig.Instance
+            .AddJob(Job.Default.WithWarmupCount(5).WithIterationCount(20))
             .WithSummaryStyle(SummaryStyle.Default.WithRatioStyle(RatioStyle.Trend));
-
-        if (!hasBaseline)
+        if (baselinePath is null)
         {
             config = config.AddFilter(new SimpleFilter(static benchmarkCase =>
-                !string.Equals(benchmarkCase.Descriptor.WorkloadMethod.Name, nameof(FreshCompilationBenchmarks.Baseline), StringComparison.Ordinal)));
+                benchmarkCase.Descriptor.WorkloadMethod.Name != nameof(AnalyzerBenchmarks.Baseline)));
         }
 
-        if (bdnArgs.Count == 0)
+        if (benchmarkArgs.Count == 0)
         {
-            bdnArgs.Add("--filter");
-            bdnArgs.Add("*");
+            benchmarkArgs.AddRange(["--filter", "*"]);
         }
 
-        BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(bdnArgs.ToArray(), config);
-        return 0;
+        var summaries = BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run([.. benchmarkArgs], config);
+        return summaries.Any(static summary =>
+            summary.HasCriticalValidationErrors || summary.Reports.Any(static r => !r.Success))
+            ? 1
+            : 0;
     }
 
     private static void PrintUsage()
@@ -120,15 +119,14 @@ public static class Program
               dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- [options] [BenchmarkDotNet args]
 
             Options:
-              --baseline <dll>     Path to a baseline Alexaka1.Analyzers.StructuredLogging.dll
-                                   (can also be set via AASL_BASELINE_ANALYZER).
-              --verify             Verify assembly isolation, telemetry shape, and diagnostic parity.
-              --telemetry          Measure warmed interleaved AnalyzerTelemetryInfo.ExecutionTime.
-              --warmup <n>         Warmup iterations for --telemetry (default: 10).
-              --iterations <n>     Measured iterations for --telemetry (default: 30).
+              --baseline <dll>     Baseline Alexaka1.Analyzers.StructuredLogging.dll to compare against.
+              --verify             Check workloads, telemetry shape, cache avoidance, and diagnostic parity.
+              --telemetry          Sample AnalyzerTelemetryInfo.ExecutionTime instead of running BenchmarkDotNet.
+              --warmup <n>         Warmup rounds for --telemetry (default: 10).
+              --iterations <n>     Measured rounds for --telemetry, at least 30 (default: 30).
               --bench-help         Show this help text.
 
-            All other arguments (such as --filter, --job, --exporters) are forwarded to BenchmarkDotNet.
+            Other arguments (such as --filter or --exporters) go to BenchmarkDotNet.
             """);
     }
 }
