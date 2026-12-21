@@ -96,17 +96,25 @@ internal static class TemplateArgumentResolver
             return results;
         }
 
-        var hasNamed = false;
+        var canUsePositionalFastPath = true;
         for (var i = 0; i < arguments.Count; i++)
         {
-            if (arguments[i].NameColon is not null)
+            var nameColon = arguments[i].NameColon;
+            if (nameColon is null)
             {
-                hasNamed = true;
+                continue;
+            }
+
+            if (i >= parameters.Length ||
+                parameters[i].IsParams ||
+                parameters[i].Name != nameColon.Name.Identifier.ValueText)
+            {
+                canUsePositionalFastPath = false;
                 break;
             }
         }
 
-        if (!hasNamed)
+        if (canUsePositionalFastPath)
         {
             var lastParam = parameters[parameters.Length - 1];
             if (!lastParam.IsParams)
@@ -187,7 +195,7 @@ internal static class TemplateArgumentResolver
 
                 if (argumentOp.IsImplicit)
                 {
-                    AddImplicitParamsElements(results, argumentOp);
+                    AddImplicitParamsElements(results, argumentOp, invocation.ArgumentList);
                     continue;
                 }
 
@@ -286,7 +294,8 @@ internal static class TemplateArgumentResolver
 
     private static void AddImplicitParamsElements(
         List<BoundTemplateArgument> results,
-        IArgumentOperation argumentOp)
+        IArgumentOperation argumentOp,
+        ArgumentListSyntax argumentList)
     {
         if (argumentOp.Parameter is not { IsParams: true })
         {
@@ -294,36 +303,76 @@ internal static class TemplateArgumentResolver
         }
 
         var value = argumentOp.Value;
-        if (value is IConversionOperation conversion)
+        while (value is IConversionOperation conversion)
         {
             value = conversion.Operand;
         }
 
-        if (value is not IArrayCreationOperation { Initializer: { } initializer })
+        if (value is IArrayCreationOperation { Initializer: { } initializer })
         {
+            AddImplicitParamsOperationElements(results, argumentOp.Parameter, initializer.ElementValues, argumentList);
             return;
         }
 
-        var expanded = new List<BoundTemplateArgument>(initializer.ElementValues.Length);
-        foreach (var element in initializer.ElementValues)
+        // C# 13 params collections (such as NLog 6 `params ReadOnlySpan<object?>`)
+        // synthesize a collection-expression operation on newer Roslyn hosts.
+        // Using ChildOperations keeps the Roslyn 4.8 compile-time API floor.
+        var expanded = new List<BoundTemplateArgument>();
+        foreach (var child in value.ChildOperations)
         {
-            var expression = UnwrapExpression(element);
-            var argumentSyntax = expression?.FirstAncestorOrSelf<ArgumentSyntax>();
-            if (argumentSyntax is null)
+            if (!TryBindExpandedElement(child, argumentOp.Parameter, argumentList, out var bound))
+            {
+                return;
+            }
+
+            expanded.Add(bound);
+        }
+
+        results.AddRange(expanded);
+    }
+
+    private static void AddImplicitParamsOperationElements(
+        List<BoundTemplateArgument> results,
+        IParameterSymbol parameter,
+        ImmutableArray<IOperation> elements,
+        ArgumentListSyntax argumentList)
+    {
+        var expanded = new List<BoundTemplateArgument>(elements.Length);
+        foreach (var element in elements)
+        {
+            if (!TryBindExpandedElement(element, parameter, argumentList, out var bound))
             {
                 // Skipping a hole would shift later indexes onto the wrong arguments.
                 return;
             }
 
-            expanded.Add(new BoundTemplateArgument(
-                argumentOp.Parameter,
-                argumentSyntax,
-                argumentSyntax.Expression,
-                argumentOp.Parameter.Ordinal,
-                expandedParamsElement: true));
+            expanded.Add(bound);
         }
 
         results.AddRange(expanded);
+    }
+
+    private static bool TryBindExpandedElement(
+        IOperation element,
+        IParameterSymbol parameter,
+        ArgumentListSyntax argumentList,
+        out BoundTemplateArgument bound)
+    {
+        var expression = UnwrapExpression(element);
+        var argumentSyntax = expression?.FirstAncestorOrSelf<ArgumentSyntax>();
+        if (argumentSyntax is null || !ReferenceEquals(argumentSyntax.Parent, argumentList))
+        {
+            bound = default;
+            return false;
+        }
+
+        bound = new BoundTemplateArgument(
+            parameter,
+            argumentSyntax,
+            argumentSyntax.Expression,
+            parameter.Ordinal,
+            expandedParamsElement: true);
+        return true;
     }
 
     private static ExpressionSyntax? UnwrapExpression(IOperation element)

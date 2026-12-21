@@ -108,8 +108,13 @@ keeps diagnostics on a recognizable string template without treating an
 unresolved value argument as the template.
 
 Explicit `params` arrays are unpacked when their elements are available in
-source, including C# collection expressions without spread elements. Each
-element is paired with its template hole.
+source, including C# collection expressions without spread elements. Expanded
+`params` collections, including C# 13 `params ReadOnlySpan<object?>` overloads
+such as concrete NLog 6 `Logger` template-first and exception-first calls, are
+also unpacked when arguments are passed in expanded form (both positional and
+named-in-position fixed parameters, including single-value expanded calls),
+while an explicit span variable is kept unexpanded. Each element is paired with
+its template hole.
 
 ZLogger 1.x value overloads name the template parameter `format`, while
 zero-value overloads name it `message`. Both forms receive template rules

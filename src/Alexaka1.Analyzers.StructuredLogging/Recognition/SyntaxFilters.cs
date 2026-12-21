@@ -213,7 +213,13 @@ internal static class SyntaxFilters
                GetInvokedSimpleName(invocation)?.Identifier.ValueText == "ForContext";
     }
 
-    public static bool IsSimpleLiteralThatCannotBeExceptionOrComplex(ExpressionSyntax expression)
+    public static bool IsSimpleLiteralThatCannotBeExceptionOrComplex(ExpressionSyntax expression) =>
+        IsSafeSimpleLiteral(expression, allowNull: true);
+
+    public static bool IsNonNullSimpleLiteral(ExpressionSyntax expression) =>
+        IsSafeSimpleLiteral(expression, allowNull: false);
+
+    private static bool IsSafeSimpleLiteral(ExpressionSyntax expression, bool allowNull)
     {
         while (expression is ParenthesizedExpressionSyntax parenthesized)
         {
@@ -232,29 +238,8 @@ internal static class SyntaxFilters
 
         // Target-typed `default` can take an Exception or complex class type from the bound overload.
         return expression is LiteralExpressionSyntax literal &&
-               !literal.IsKind(SyntaxKind.DefaultLiteralExpression);
-    }
-
-    public static bool IsNonNullSimpleLiteral(ExpressionSyntax expression)
-    {
-        while (expression is ParenthesizedExpressionSyntax parenthesized)
-        {
-            expression = parenthesized.Expression;
-        }
-
-        if (expression is PrefixUnaryExpressionSyntax unary)
-        {
-            expression = unary.Operand;
-        }
-
-        if (expression is InterpolatedStringExpressionSyntax)
-        {
-            return true;
-        }
-
-        return expression is LiteralExpressionSyntax literal &&
-               !literal.IsKind(SyntaxKind.NullLiteralExpression) &&
-               !literal.IsKind(SyntaxKind.DefaultLiteralExpression);
+               !literal.IsKind(SyntaxKind.DefaultLiteralExpression) &&
+               (allowNull || !literal.IsKind(SyntaxKind.NullLiteralExpression));
     }
 
     private static SimpleNameSyntax? GetInvokedSimpleName(InvocationExpressionSyntax invocation)

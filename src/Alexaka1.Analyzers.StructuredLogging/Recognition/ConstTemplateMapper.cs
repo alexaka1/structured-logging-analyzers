@@ -19,18 +19,18 @@ internal struct TemplateTarget
 
     private readonly ConcurrentDictionary<SyntaxTree, SemanticModel>? _semanticModels;
 
+    private string _value;
     private AttributeSyntax? _attributeSyntax;
     private ResolvedTemplateSource _resolved;
     private TemplateSourceMap? _map;
     private ExpressionSyntax? _expression;
     private LoggerMessageParameters _parameters;
     private bool _hasResolvedSource;
-    private bool _hasTemplateSource;
     private bool _hasAllowRewrite;
     private bool _allowRewrite;
     private bool _classifiedParameters;
 
-    public string Value { get; }
+    public string Value => _value;
 
     private TemplateTarget(
         string value,
@@ -38,29 +38,12 @@ internal struct TemplateTarget
         ExpressionSyntax? expression,
         bool allowRewrite)
     {
-        Value = value;
+        _value = value;
         _map = map;
         _expression = expression;
-        _allowRewrite = allowRewrite && map.AllowRewrite;
+        _allowRewrite = allowRewrite;
         _hasResolvedSource = true;
         _hasAllowRewrite = true;
-    }
-
-    private TemplateTarget(
-        ResolvedTemplateSource resolved,
-        AttributeSyntax attributeSyntax,
-        IMethodSymbol method,
-        KnownSymbols known)
-    {
-        Value = resolved.Map!.Value;
-        _resolved = resolved;
-        _map = resolved.Map;
-        _expression = resolved.Expression;
-        _attributeSyntax = attributeSyntax;
-        _method = method;
-        _known = known;
-        _hasResolvedSource = true;
-        _hasTemplateSource = true;
     }
 
     private TemplateTarget(
@@ -74,7 +57,7 @@ internal struct TemplateTarget
             ImmutableDictionary<string, ImmutableArray<SyntaxToken>>> identifierTokensByType,
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels)
     {
-        Value = value;
+        _value = value;
         _model = model;
         _attribute = attribute;
         _method = method;
@@ -87,15 +70,8 @@ internal struct TemplateTarget
     public static TemplateTarget FromMap(TemplateSourceMap map, ExpressionSyntax? expression, bool allowRewrite) =>
         new(map.Value, map, expression, allowRewrite);
 
-    public static TemplateTarget FromResolvedLoggerMessage(
-        ResolvedTemplateSource resolved,
-        AttributeSyntax attributeSyntax,
-        IMethodSymbol method,
-        KnownSymbols known) =>
-        new(resolved, attributeSyntax, method, known);
-
-    public static TemplateTarget FromLoggerMessageConstant(
-        string value,
+    public static TemplateTarget FromLoggerMessageAttribute(
+        string? knownConstantValue,
         SemanticModel model,
         AttributeData attribute,
         IMethodSymbol method,
@@ -105,7 +81,7 @@ internal struct TemplateTarget
             ImmutableDictionary<string, ImmutableArray<SyntaxToken>>> identifierTokensByType,
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels) =>
         new(
-            value,
+            knownConstantValue ?? string.Empty,
             model,
             attribute,
             method,
@@ -136,9 +112,12 @@ internal struct TemplateTarget
                         _identifierTokensByType!,
                         _semanticModels!,
                         cancellationToken);
-                    _hasTemplateSource = true;
                     _map = _resolved.Map;
                     _expression = _resolved.Expression;
+                    if (_map is not null)
+                    {
+                        _value = _map.Value;
+                    }
                 }
             }
         }
@@ -152,19 +131,8 @@ internal struct TemplateTarget
     {
         if (!_hasAllowRewrite)
         {
-            if (!TryGetMap(cancellationToken, out var map, out _))
-            {
-                _allowRewrite = false;
-            }
-            else if (_hasTemplateSource)
-            {
-                _allowRewrite = _resolved.ResolveAllowRewrite(cancellationToken) && map.AllowRewrite;
-            }
-            else
-            {
-                _allowRewrite = _allowRewrite && map.AllowRewrite;
-            }
-
+            _allowRewrite = TryGetMap(cancellationToken, out _, out _) &&
+                            _resolved.ResolveAllowRewrite(cancellationToken);
             _hasAllowRewrite = true;
         }
 

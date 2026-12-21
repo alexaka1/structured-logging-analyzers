@@ -489,4 +489,34 @@ public sealed class ExceptionArgumentFixTests
             "AASL0005",
             typeof(MoveExceptionArgumentCodeFixProvider));
     }
+
+    [Fact]
+    public Task AASL0005_nlog_concrete_logger_moves_exception_and_removes_hole()
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Info("{A} {B} {C} {D}", 1, 2, 3, {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Info(ex, "{A} {B} {C}", 1, 2, 3);
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
 }

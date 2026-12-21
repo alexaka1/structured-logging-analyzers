@@ -44,7 +44,7 @@ internal static class TemplateStyleRules
             return;
         }
 
-        var allowRewrite = target.ResolveAllowRewrite(context.CancellationToken);
+        var allowRewrite = target.ResolveAllowRewrite(context.CancellationToken) && map.AllowRewrite;
         var style = settings.GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
         string?[]? leafNames = null;
         string?[]? qualifiedNames = null;
@@ -233,7 +233,7 @@ internal static class TemplateStyleRules
             return;
         }
 
-        var allowRewrite = target.ResolveAllowRewrite(context.CancellationToken);
+        var allowRewrite = target.ResolveAllowRewrite(context.CancellationToken) && map.AllowRewrite;
         var style = settings.GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
         string?[]? leafNames = null;
         string?[]? qualifiedNames = null;
@@ -418,7 +418,7 @@ internal static class TemplateStyleRules
                     return;
                 }
 
-                allowRewrite = target.ResolveAllowRewrite(context.CancellationToken);
+                allowRewrite = target.ResolveAllowRewrite(context.CancellationToken) && map.AllowRewrite;
             }
 
             var properties = ImmutableDictionary<string, string?>.Empty

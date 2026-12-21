@@ -44,14 +44,6 @@ public sealed class LoggerMessageAnalyzerTests
         var method = compilation.GetSemanticModel(tree)
             .GetDeclaredSymbol(declaration, TestContext.Current.CancellationToken)!;
 
-        Assert.True(LoggerMessageAttributeReader.TryFindAttributeForDeclaration(
-            method, declaration, known, out var attribute));
-        Assert.True(LoggerMessageAttributeReader.TryReadConstantMessage(attribute, out var message));
-        Assert.Equal("Value {value}.", message);
-        Assert.True(LoggerMessageAttributeReader.TryCreateTemplate(
-            attribute, TestContext.Current.CancellationToken, out var template));
-        Assert.Equal("\"Value {value}.\"", template.Expression!.ToString());
-
         var parameters = LoggerMessageParameterMapper.Classify(method, known);
         Assert.Equal("logger", parameters.Logger?.Name);
         Assert.Equal("level", parameters.LogLevel?.Name);

@@ -256,6 +256,89 @@ public sealed class PackageAndPerformanceTests
     }
 
     [Fact]
+    public void Modern_sdk_host_analyzes_nlog6_params_span_overloads()
+    {
+        using var consumer = TemporaryDirectory.Create("sla-nlog6-span-");
+        var repo = FindRepoRoot();
+        var analyzerProject = Path.Combine(
+            repo,
+            "src",
+            "Alexaka1.Analyzers.StructuredLogging",
+            "Analyzer.csproj");
+        var projectPath = Path.Combine(consumer.DirectoryPath, "NLogSpanConsumer.csproj");
+        var sourcePath = Path.Combine(consumer.DirectoryPath, "Program.cs");
+        var sarifPath = Path.Combine(consumer.DirectoryPath, "nlog6-span.sarif");
+
+        File.WriteAllText(
+            projectPath,
+            $"""
+             <Project Sdk="Microsoft.NET.Sdk">
+               <PropertyGroup>
+                 <OutputType>Library</OutputType>
+                 <TargetFramework>net10.0</TargetFramework>
+                 <ImplicitUsings>enable</ImplicitUsings>
+                 <Nullable>enable</Nullable>
+                 <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+               </PropertyGroup>
+               <ItemGroup>
+                 <ProjectReference Include="{analyzerProject}" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+                 <PackageReference Include="NLog" Version="{PackageVersionMatrix.NLogLatest}" />
+               </ItemGroup>
+             </Project>
+             """);
+        File.WriteAllText(
+            sourcePath,
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+
+                            public static class SpanCalls
+                            {
+                                public static void Check(Logger logger, Exception ex, Exception otherEx)
+                                {
+                                    logger.Info("{A} {B} {C} {D}", 1, 2, 3, ex);
+                                    logger.Info(message: "{A} {B} {C} {D}", 1, 2, 3, ex);
+                                    logger.Info("{A} {B} {C} {D}", 1, 2, 3, new { Value = 5 });
+                                    logger.Info(message: "{A} {B} {C} {D}", 1, 2, 3, new { Value = 5 });
+                                    logger.Info(ex, "{A}", new { Value = 5 });
+                                    logger.Info(ex, "{A}", otherEx);
+                                    logger.Info(ex, "{A} {B}", otherEx, 1);
+                                    ReadOnlySpan<object?> explicitSpan = [1];
+                                    logger.Info(ex, "{A}", explicitSpan);
+                                }
+                            }
+                            """);
+
+        try
+        {
+            RunDotNet(
+                $"build \"{projectPath}\" --configuration Release --nologo -v:minimal -p:ErrorLog=\"{sarifPath}%2cversion=2.1\"");
+
+            Assert.True(File.Exists(sarifPath), $"Expected ErrorLog SARIF at {sarifPath}.");
+            var diagnostics = ParseActiveAaslDiagnostics(sarifPath);
+            Assert.Equal(
+                Ordered(
+                [
+                    new SarifDiagnostic("AASL0005", "Program.cs", 8, 49),
+                    new SarifDiagnostic("AASL0005", "Program.cs", 9, 58),
+                    new SarifDiagnostic("AASL0001", "Program.cs", 10, 34),
+                    new SarifDiagnostic("AASL0001", "Program.cs", 11, 43),
+                    new SarifDiagnostic("AASL0001", "Program.cs", 12, 26),
+                    new SarifDiagnostic("AASL0005", "Program.cs", 13, 32),
+                    new SarifDiagnostic("AASL0005", "Program.cs", 14, 36)
+                ]),
+                diagnostics);
+        }
+        finally
+        {
+            if (File.Exists(sarifPath))
+            {
+                TryMoveToTrash(sarifPath);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Analyzer_handles_large_unrelated_compilation()
     {
         var outcome = await RunPerformanceGateAsync(

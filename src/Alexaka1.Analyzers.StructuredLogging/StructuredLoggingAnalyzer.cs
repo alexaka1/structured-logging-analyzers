@@ -407,52 +407,28 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         }
 
         var settings = GetSettings(methodDecl.SyntaxTree, context.Options, settingsCache);
-        TemplateTarget target;
-        if (!methodDecl.ContainsDiagnostics &&
-            LoggerMessageAttributeReader.TryReadConstantMessage(attribute, out var constantMessage))
+        string? constantMessage = null;
+        var hasKnownConstantMessage =
+            !methodDecl.ContainsDiagnostics &&
+            LoggerMessageAttributeReader.TryReadConstantMessage(attribute, out constantMessage);
+        if (hasKnownConstantMessage && constantMessage is null)
         {
-            if (constantMessage is null)
-            {
-                return;
-            }
-
-            target = TemplateTarget.FromLoggerMessageConstant(
-                constantMessage,
-                context.SemanticModel,
-                attribute,
-                method,
-                known,
-                constTemplateExclusivity,
-                identifierTokensByType,
-                semanticModels);
+            return;
         }
-        else
+
+        var target = TemplateTarget.FromLoggerMessageAttribute(
+            hasKnownConstantMessage ? constantMessage : null,
+            context.SemanticModel,
+            attribute,
+            method,
+            known,
+            constTemplateExclusivity,
+            identifierTokensByType,
+            semanticModels);
+
+        if (!hasKnownConstantMessage && !target.TryGetMap(context.CancellationToken, out _, out _))
         {
-            if (!LoggerMessageAttributeReader.TryCreateTemplate(attribute, context.CancellationToken, out var template))
-            {
-                return;
-            }
-
-            if (template.Expression is not null && template.Expression.ContainsDiagnostics)
-            {
-                return;
-            }
-
-            var source = ConstTemplateMapper.Resolve(
-                context.SemanticModel,
-                template.Expression,
-                method,
-                constTemplateExclusivity,
-                identifierTokensByType,
-                semanticModels,
-                context.CancellationToken);
-
-            if (source.Map is null)
-            {
-                return;
-            }
-
-            target = TemplateTarget.FromResolvedLoggerMessage(source, template.Attribute, method, known);
+            return;
         }
 
         var parsed = MessageTemplateParser.Parse(target.Value);
