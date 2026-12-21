@@ -1,4 +1,7 @@
 <Solution>
+  <Folder Name="/bench/">
+    <Project Path="bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks/Alexaka1.Analyzers.StructuredLogging.Benchmarks.csproj" />
+  </Folder>
   <Folder Name="/build/">
     <File Path="build/Directory.Build.props" />
     <File Path="build/detect-duplicate-release.cs" />

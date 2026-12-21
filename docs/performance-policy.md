@@ -128,3 +128,21 @@ allocations, and the allocation delta to test output. If a gate fails after
 an SDK or Roslyn host change, confirm
 the new numbers on a warmed Release run, then update the constants in
 `PackageAndPerformanceTests` **and** the table above together.
+
+## Benchmarks
+
+`PackageAndPerformanceTests` are coarse CI regression gates, not steady-state
+benchmarks. For performance work and before/after comparisons, run the
+BenchmarkDotNet project under
+`bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks`:
+
+```shell
+dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --verify
+dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --filter '*'
+```
+
+Pass `--baseline <path-to-baseline-dll>` to compare a baseline build (for
+example, `origin/main` built from a temporary worktree) against the current
+branch in isolated `AssemblyLoadContext`s. See
+`bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks/README.md` for full
+instructions.
