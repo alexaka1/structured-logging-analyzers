@@ -125,7 +125,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             invocation,
             method,
             templateParameterName,
-            cancellationToken);
+            cancellationToken,
+            out var arguments);
         if (template is null)
         {
             return null;
@@ -134,12 +135,19 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         var exceptionArgument = FindExceptionArgument(invocation, diagnostic.Location.SourceSpan);
         if (exceptionArgument is null ||
             HasEarlierExceptionArgument(
-                model,
-                invocation,
-                method,
+                arguments,
                 template.Value.Parameter,
                 exceptionArgument,
-                known,
+                known))
+        {
+            return null;
+        }
+
+        var holeIndex = HoleIndexForException(arguments, template.Value, exceptionArgument);
+        if (WouldInvalidatePositionalTemplate(
+                model,
+                template.Value.Expression,
+                holeIndex,
                 cancellationToken))
         {
             return null;
@@ -441,25 +449,83 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         return (start, length);
     }
 
-    private static bool HasEarlierExceptionArgument(
+    private static bool WouldInvalidatePositionalTemplate(
         SemanticModel model,
-        InvocationExpressionSyntax invocation,
-        IMethodSymbol method,
+        ExpressionSyntax templateExpression,
+        int holeIndex,
+        CancellationToken cancellationToken)
+    {
+        var hasMap = LiteralSpanMapper.TryMap(model, templateExpression, cancellationToken, out var map);
+        string? templateText;
+        if (hasMap)
+        {
+            templateText = map.Value;
+        }
+        else
+        {
+            var constant = model.GetConstantValue(templateExpression, cancellationToken);
+            templateText = constant.HasValue ? constant.Value as string : null;
+        }
+
+        if (string.IsNullOrEmpty(templateText))
+        {
+            return false;
+        }
+
+        var parsed = MessageTemplateParser.Parse(templateText!);
+        var hasPositional = false;
+        for (var i = 0; i < parsed.Properties.Length; i++)
+        {
+            if (parsed.Properties[i].IsPositional)
+            {
+                hasPositional = true;
+                break;
+            }
+        }
+
+        if (!hasPositional)
+        {
+            return false;
+        }
+
+        if (!hasMap || !map.AllowRewrite || holeIndex < 0 || holeIndex >= parsed.Properties.Length)
+        {
+            return true;
+        }
+
+        var removedHole = parsed.Properties[holeIndex];
+        if (!removedHole.TryGetPositionalIndex(out var removedIndex) || removedIndex != holeIndex)
+        {
+            return true;
+        }
+
+        for (var i = 0; i < parsed.Properties.Length; i++)
+        {
+            if (i == holeIndex)
+            {
+                continue;
+            }
+
+            if (parsed.Properties[i].TryGetPositionalIndex(out var index) && index >= holeIndex)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasEarlierExceptionArgument(
+        List<BoundTemplateArgument> arguments,
         IParameterSymbol templateParameter,
         ArgumentSyntax exceptionArgument,
-        KnownSymbols known,
-        CancellationToken cancellationToken)
+        KnownSymbols known)
     {
         if (known.Exception is null)
         {
             return false;
         }
 
-        var arguments = TemplateArgumentResolver.MapArguments(
-            model,
-            invocation,
-            method,
-            cancellationToken);
         foreach (var argument in arguments)
         {
             if (argument.Argument == exceptionArgument)

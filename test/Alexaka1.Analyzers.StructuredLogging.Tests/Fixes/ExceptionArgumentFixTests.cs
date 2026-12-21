@@ -491,8 +491,10 @@ public sealed class ExceptionArgumentFixTests
     }
 
     [Fact]
-    public Task AASL0005_nlog_concrete_logger_moves_exception_and_removes_hole()
+    public Task AASL0005_nlog_concrete_logger_array_overload_moves_exception_and_removes_hole()
     {
+        // Under the Roslyn 4.8 test host + NLog 5.5.1, this binds Info(string, params object[]).
+        // Modern-host NLog 6 `params ReadOnlySpan<object?>` code fixes are covered in PackageAndPerformanceTests.
         return AnalyzerTestHost.VerifyFixAsync(
             /*lang=csharp*/ """
                             using System;
@@ -513,6 +515,74 @@ public sealed class ExceptionArgumentFixTests
                                 void M(Logger logger, Exception ex)
                                 {
                                     logger.Info(ex, "{A} {B} {C}", 1, 2, 3);
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_positional_exception_in_middle_has_no_fix()
+    {
+        return AnalyzerTestHost.VerifyNoFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Info("{|AASL0008:{0}|} {|AASL0008:{1}|} {|AASL0008:{2}|} {|AASL0008:{3}|}", 1, {|AASL0005:ex|}, 2, 3);
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_positional_reordered_exception_has_no_fix()
+    {
+        return AnalyzerTestHost.VerifyNoFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Info("{|AASL0008:{1}|} {|AASL0008:{0}|}", 1, {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_positional_trailing_exception_moves_and_removes_hole()
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Info("{|AASL0008:{0}|} {|AASL0008:{1}|} {|AASL0008:{2}|}", 1, 2, {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Info(ex, "{0} {1}", 1, 2);
                                 }
                             }
                             """,

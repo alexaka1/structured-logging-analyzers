@@ -308,39 +308,28 @@ internal static class TemplateArgumentResolver
             value = conversion.Operand;
         }
 
-        if (value is IArrayCreationOperation { Initializer: { } initializer })
-        {
-            AddImplicitParamsOperationElements(results, argumentOp.Parameter, initializer.ElementValues, argumentList);
-            return;
-        }
-
-        // C# 13 params collections (such as NLog 6 `params ReadOnlySpan<object?>`)
-        // synthesize a collection-expression operation on newer Roslyn hosts.
+        // For array params, elements live in the initializer; for C# 13 params collections
+        // (such as NLog 6 `params ReadOnlySpan<object?>`), they are direct ChildOperations.
         // Using ChildOperations keeps the Roslyn 4.8 compile-time API floor.
-        var expanded = new List<BoundTemplateArgument>();
-        foreach (var child in value.ChildOperations)
+        IOperation elementContainer;
+        if (value is IArrayCreationOperation arrayCreation)
         {
-            if (!TryBindExpandedElement(child, argumentOp.Parameter, argumentList, out var bound))
+            if (arrayCreation.Initializer is null)
             {
                 return;
             }
 
-            expanded.Add(bound);
+            elementContainer = arrayCreation.Initializer;
+        }
+        else
+        {
+            elementContainer = value;
         }
 
-        results.AddRange(expanded);
-    }
-
-    private static void AddImplicitParamsOperationElements(
-        List<BoundTemplateArgument> results,
-        IParameterSymbol parameter,
-        ImmutableArray<IOperation> elements,
-        ArgumentListSyntax argumentList)
-    {
-        var expanded = new List<BoundTemplateArgument>(elements.Length);
-        foreach (var element in elements)
+        var expanded = new List<BoundTemplateArgument>();
+        foreach (var element in elementContainer.ChildOperations)
         {
-            if (!TryBindExpandedElement(element, parameter, argumentList, out var bound))
+            if (!TryBindExpandedElement(element, argumentOp.Parameter, argumentList, out var bound))
             {
                 // Skipping a hole would shift later indexes onto the wrong arguments.
                 return;

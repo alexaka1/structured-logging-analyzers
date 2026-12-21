@@ -44,4 +44,16 @@ internal readonly struct PropertyHole
     public string? Alignment { get; }
 
     public bool IsPositional { get; }
+
+    public bool TryGetPositionalIndex(out int index)
+    {
+        if (IsPositional &&
+            int.TryParse(PropertyName, NumberStyles.None, CultureInfo.InvariantCulture, out index))
+        {
+            return true;
+        }
+
+        index = -1;
+        return false;
+    }
 }

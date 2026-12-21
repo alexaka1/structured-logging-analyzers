@@ -44,7 +44,9 @@ internal static class TemplateStyleRules
             return;
         }
 
-        var allowRewrite = target.ResolveAllowRewrite(context.CancellationToken) && map.AllowRewrite;
+        var allowRewrite = target.ResolveAllowRewrite(context.CancellationToken) &&
+                           map.AllowRewrite &&
+                           HasSequentialPositionalIndices(positional);
         var style = settings.GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
         string?[]? leafNames = null;
         string?[]? qualifiedNames = null;
@@ -80,6 +82,19 @@ internal static class TemplateStyleRules
 
             ReportHole(context, map, hole, Descriptors.PositionalPropertyUsed, properties);
         }
+    }
+
+    private static bool HasSequentialPositionalIndices(PropertyHole[] positional)
+    {
+        for (var i = 0; i < positional.Length; i++)
+        {
+            if (!positional[i].TryGetPositionalIndex(out var index) || index != i)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string?[] SuggestFromParameters(
