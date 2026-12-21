@@ -458,6 +458,20 @@ public sealed class PackageAndPerformanceTests
                                 new MoveExceptionArgumentCodeFixProvider(),
                                 references);
 
+                            await VerifySpanOverloadAndFixAsync(
+                                "#nullable enable\nusing System;\nusing NLog;\nclass C { void M(Logger? logger, Exception ex) { logger?.Info(\"{A} {B} {C} {D}\", 1, 2, 3, ex); } }\n",
+                                "#nullable enable\nusing System;\nusing NLog;\nclass C { void M(Logger? logger, Exception ex) { logger?.Info(ex, \"{A} {B} {C}\", 1, 2, 3); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
+                            await VerifyFixAsync(
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Error(\"Something failed\", ex); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex) { logger.Error(ex, \"Something failed\"); } }\n",
+                                "AASL0005",
+                                new MoveExceptionArgumentCodeFixProvider(),
+                                references);
+
                             static ImmutableArray<MetadataReference> CreateReferences()
                             {
                                 var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -493,7 +507,8 @@ public sealed class PackageAndPerformanceTests
                                 var root = (await document.GetSyntaxRootAsync())!;
                                 var invocation = root.DescendantNodes()
                                     .OfType<InvocationExpressionSyntax>()
-                                    .Single(i => i.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Info" });
+                                    .Single(i => i.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Info" } ||
+                                                 i.Expression is MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Info" });
                                 var method = (IMethodSymbol)model.GetSymbolInfo(invocation).Symbol!;
                                 var lastParam = method.Parameters[^1];
                                 if (!lastParam.IsParams || lastParam.Type.Name != "ReadOnlySpan")
@@ -523,6 +538,50 @@ public sealed class PackageAndPerformanceTests
                                     (action, _) => actions.Add(action),
                                     CancellationToken.None));
                                 return actions;
+                            }
+
+                            static async Task VerifyFixAsync(
+                                string source,
+                                string expected,
+                                string diagnosticId,
+                                CodeFixProvider provider,
+                                ImmutableArray<MetadataReference> references)
+                            {
+                                using var workspace = new AdhocWorkspace();
+                                var projectId = ProjectId.CreateNewId();
+                                var documentId = DocumentId.CreateNewId(projectId);
+                                var solution = workspace.CurrentSolution
+                                    .AddProject(projectId, "SpanFixTest", "SpanFixTest", LanguageNames.CSharp)
+                                    .WithProjectCompilationOptions(projectId, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+                                    .WithProjectParseOptions(projectId, new CSharpParseOptions(LanguageVersion.CSharp13))
+                                    .AddMetadataReferences(projectId, references)
+                                    .AddDocument(documentId, "Test.cs", SourceText.From(source));
+                                var document = solution.GetDocument(documentId)!;
+                                var compilation = (await document.Project.GetCompilationAsync())!;
+                                var cwa = compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new StructuredLoggingAnalyzer()));
+                                var diagnostics = (await cwa.GetAnalyzerDiagnosticsAsync())
+                                    .Where(d => d.Id == diagnosticId)
+                                    .OrderBy(d => d.Location.SourceSpan.Start)
+                                    .ToImmutableArray();
+                                if (diagnostics.Length == 0)
+                                {
+                                    throw new InvalidOperationException($"Expected diagnostic {diagnosticId} on:\n{source}");
+                                }
+
+                                var actions = await CollectActionsAsync(document, diagnostics[0], provider);
+                                if (actions.Count == 0)
+                                {
+                                    throw new InvalidOperationException($"Expected a code fix for {diagnosticId} on:\n{source}");
+                                }
+
+                                var operations = await actions[0].GetOperationsAsync(CancellationToken.None);
+                                var apply = operations.OfType<ApplyChangesOperation>().Single();
+                                var updated = apply.ChangedSolution.GetDocument(document.Id)!;
+                                var actual = (await updated.GetTextAsync()).ToString();
+                                if (!string.Equals(actual, expected, StringComparison.Ordinal))
+                                {
+                                    throw new InvalidOperationException($"Fix mismatch for {diagnosticId}.\nExpected:\n{expected}\nActual:\n{actual}");
+                                }
                             }
 
                             static async Task VerifySpanOverloadAndFixAsync(

@@ -952,4 +952,128 @@ public sealed class ExceptionArgumentFixTests
             "AASL0005",
             typeof(MoveExceptionArgumentCodeFixProvider));
     }
+
+    [Fact]
+    public Task AASL0005_conditional_access_moves_exception_and_removes_hole()
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            #nullable enable
+                            using System;
+                            using Microsoft.Extensions.Logging;
+                            class C
+                            {
+                                void M(ILogger? logger, Exception ex)
+                                {
+                                    logger?.LogError("Fail {A} {Error}", 1, {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            #nullable enable
+                            using System;
+                            using Microsoft.Extensions.Logging;
+                            class C
+                            {
+                                void M(ILogger? logger, Exception ex)
+                                {
+                                    logger?.LogError(ex, "Fail {A}", 1);
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_chained_conditional_access_moves_exception_and_removes_hole()
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            #nullable enable
+                            using System;
+                            using Serilog;
+                            class C
+                            {
+                                void M(ILogger? logger, Exception ex)
+                                {
+                                    logger?.ForContext<C>().Error("Fail {A} {Error}", 1, {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            #nullable enable
+                            using System;
+                            using Serilog;
+                            class C
+                            {
+                                void M(ILogger? logger, Exception ex)
+                                {
+                                    logger?.ForContext<C>().Error(ex, "Fail {A}", 1);
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_nlog_plain_message_moves_exception()
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Error("Something failed", {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Error(ex, "Something failed");
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
+    [Fact]
+    public Task AASL0005_nlog_single_hole_moves_exception_and_removes_hole()
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Error("Failed {Error}", {|AASL0005:ex|});
+                                }
+                            }
+                            """,
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Error(ex, "Failed");
+                                }
+                            }
+                            """,
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+    }
 }
