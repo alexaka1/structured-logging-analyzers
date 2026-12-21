@@ -2,4 +2,4 @@
 "Alexaka1.Analyzers.StructuredLogging": patch
 ---
 
-Speed up live analysis and build execution across large projects, `[LoggerMessage]` declarations, and logging-heavy methods by filtering unrelated syntax before querying Roslyn semantics and avoiding redundant allocations on clean code. Reported diagnostics and code fixes are unchanged.
+Speed up live analysis and build execution across large projects, `[LoggerMessage]` declarations, and logging-heavy methods by filtering unrelated syntax before querying Roslyn semantics and avoiding redundant allocations on clean code. Also expand `params ReadOnlySpan<object?>` arguments on concrete NLog 6 `Logger` overloads so aligned rules such as `AASL0001` and `AASL0005` report on calls with 4+ arguments.

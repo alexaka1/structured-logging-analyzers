@@ -17,19 +17,22 @@ public sealed class LoggerMessageAnalyzerTests
     [Theory]
     [InlineData("ILogger")]
     [InlineData("ConcreteLogger")]
-    public void Ambiguous_logger_message_symbols_preserve_attribute_and_parameter_binding(string loggerType)
+    public async Task Ambiguous_logger_message_symbols_preserve_attribute_and_parameter_binding(string loggerType)
     {
+        var references = AmbiguousLoggingReferences();
+        var markedSource = $$"""
+                             extern alias First;
+                             using First::Microsoft.Extensions.Logging;
+                             using Message = First::Microsoft.Extensions.Logging.LoggerMessageAttribute;
+                             class Log
+                             {
+                                 [Message(Message = "Value {|AASL0009:{value}|}{|AASL0011:.|}")]
+                                 public static void Write({{loggerType}} logger, LogLevel level, int value) { }
+                             }
+                             """;
+        var (source, expected) = Markup.Parse(markedSource);
         var (compilation, tree, _) = AnalyzerTestHost.CreateCompilation(
-            $$"""
-              extern alias First;
-              using First::Microsoft.Extensions.Logging;
-              using Message = First::Microsoft.Extensions.Logging.LoggerMessageAttribute;
-              class Log
-              {
-                  [Message(Message = "Value {Value}")]
-                  public static void Write({{loggerType}} logger, LogLevel level, int value) { }
-              }
-              """, null, LanguageVersion.Latest, references: AmbiguousLoggingReferences());
+            source, null, LanguageVersion.Latest, references: references);
         Assert.DoesNotContain(compilation.GetDiagnostics(TestContext.Current.CancellationToken),
             diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
         var known = KnownSymbols.Resolve(compilation, TestContext.Current.CancellationToken);
@@ -41,13 +44,21 @@ public sealed class LoggerMessageAnalyzerTests
         var method = compilation.GetSemanticModel(tree)
             .GetDeclaredSymbol(declaration, TestContext.Current.CancellationToken)!;
 
-        Assert.True(LoggerMessageAttributeReader.TryGet(method, known, TestContext.Current.CancellationToken,
-            out var template));
-        Assert.Equal("\"Value {Value}\"", template.Expression!.ToString());
+        Assert.True(LoggerMessageAttributeReader.TryFindAttributeForDeclaration(
+            method, declaration, known, out var attribute));
+        Assert.True(LoggerMessageAttributeReader.TryReadConstantMessage(attribute, out var message));
+        Assert.Equal("Value {value}.", message);
+        Assert.True(LoggerMessageAttributeReader.TryCreateTemplate(
+            attribute, TestContext.Current.CancellationToken, out var template));
+        Assert.Equal("\"Value {value}.\"", template.Expression!.ToString());
+
         var parameters = LoggerMessageParameterMapper.Classify(method, known);
         Assert.Equal("logger", parameters.Logger?.Name);
         Assert.Equal("level", parameters.LogLevel?.Name);
         Assert.Equal("value", Assert.Single(parameters.TemplateParameters).Name);
+
+        await AnalyzerTestHost.VerifyAsync(
+            source, expected, references: references, requireSuccessfulCompilation: true);
     }
 
     [Theory]
@@ -902,5 +913,62 @@ public sealed class LoggerMessageDefineTests
                                                                  }
                                                              }
                                                              """);
+    }
+
+    [Fact]
+    public Task Global_using_alias_for_logger_message_attribute_is_analyzed()
+    {
+        return AnalyzerTestHost.VerifyAsync(
+            /*lang=csharp*/ """
+                            using Microsoft.Extensions.Logging;
+                            public static partial class LogMessages
+                            {
+                                [Log(EventId = 1, Level = LogLevel.Information, Message = "Processing {|AASL0009:{orderId}|}{|AASL0011:.|}")]
+                                public static partial void ProcessingOrder(ILogger logger, int orderId);
+                            }
+                            """,
+            additionalSources:
+            [
+                (
+                    "/0/GlobalUsings.cs",
+                    "global using LogAttribute = Microsoft.Extensions.Logging.LoggerMessageAttribute;"
+                )
+            ],
+            requireSuccessfulCompilation: true);
+    }
+
+    [Fact]
+    public async Task Array_typed_message_attribute_arguments_do_not_throw()
+    {
+        const string source = /*lang=csharp*/ """
+                                              using System;
+                                              namespace Microsoft.Extensions.Logging
+                                              {
+                                                  public interface ILogger { }
+
+                                                  [AttributeUsage(AttributeTargets.Method)]
+                                                  public sealed class LoggerMessageAttribute : Attribute
+                                                  {
+                                                      public LoggerMessageAttribute() { }
+                                                      public LoggerMessageAttribute(params string[] message) { }
+                                                      public string[]? Message { get; set; }
+                                                  }
+                                              }
+
+                                              public static class CustomLog
+                                              {
+                                                  [Microsoft.Extensions.Logging.LoggerMessage(Message = new[] { "abc" })]
+                                                  public static void NamedArray(Microsoft.Extensions.Logging.ILogger logger) { }
+
+                                                  [Microsoft.Extensions.Logging.LoggerMessage("abc", "def")]
+                                                  public static void ParamsArray(Microsoft.Extensions.Logging.ILogger logger) { }
+                                              }
+                                              """;
+
+        var outcome = await AnalyzerTestHost.AnalyzeAsync(
+            source,
+            references: NuGetPackageResolver.GetReferences(),
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Empty(outcome.Diagnostics.Where(d => d.Id.StartsWith("AASL", StringComparison.Ordinal)));
     }
 }

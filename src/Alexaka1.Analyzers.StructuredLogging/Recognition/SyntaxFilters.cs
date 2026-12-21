@@ -7,6 +7,7 @@ namespace Alexaka1.Analyzers.StructuredLogging.Recognition;
 internal sealed class UsingAliasCache
 {
     private readonly Compilation _compilation;
+    private readonly object _globalAliasesLock = new();
     private ImmutableHashSet<string>? _globalAliases;
     private readonly ConcurrentDictionary<SyntaxTree, ImmutableHashSet<string>> _treeAliases = new();
 
@@ -35,28 +36,38 @@ internal sealed class UsingAliasCache
             return cached;
         }
 
-        ImmutableHashSet<string>.Builder? globalBuilder = null;
-        foreach (var tree in _compilation.SyntaxTrees)
+        lock (_globalAliasesLock)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (tree.GetRoot(cancellationToken) is not CompilationUnitSyntax root)
+            cached = Volatile.Read(ref _globalAliases);
+            if (cached is not null)
             {
-                continue;
+                return cached;
             }
 
-            foreach (var usingDirective in root.Usings)
+            ImmutableHashSet<string>.Builder? globalBuilder = null;
+            foreach (var tree in _compilation.SyntaxTrees)
             {
-                if (usingDirective.Alias is not null &&
-                    usingDirective.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword))
+                cancellationToken.ThrowIfCancellationRequested();
+                if (tree.GetRoot(cancellationToken) is not CompilationUnitSyntax root)
                 {
-                    (globalBuilder ??= ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal))
-                        .Add(usingDirective.Alias.Name.Identifier.ValueText);
+                    continue;
+                }
+
+                foreach (var usingDirective in root.Usings)
+                {
+                    if (usingDirective.Alias is not null &&
+                        usingDirective.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword))
+                    {
+                        (globalBuilder ??= ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal))
+                            .Add(usingDirective.Alias.Name.Identifier.ValueText);
+                    }
                 }
             }
-        }
 
-        var computed = globalBuilder?.ToImmutable() ?? ImmutableHashSet<string>.Empty;
-        return Interlocked.CompareExchange(ref _globalAliases, computed, null) ?? computed;
+            var computed = globalBuilder?.ToImmutable() ?? ImmutableHashSet<string>.Empty;
+            Volatile.Write(ref _globalAliases, computed);
+            return computed;
+        }
     }
 
     private static ImmutableHashSet<string> ComputeTreeAliases(
@@ -193,33 +204,13 @@ internal static class SyntaxFilters
         InvocationExpressionSyntax invocation,
         TypeArgumentListSyntax? typeArguments)
     {
-        var invokedName = GetInvokedSimpleName(invocation);
-        var arguments = invocation.ArgumentList.Arguments;
-        if (arguments.Count == 0)
+        if (invocation.ArgumentList.Arguments.Count > 0)
         {
-            return typeArguments is { Arguments.Count: 1 } &&
-                   invokedName?.Identifier.ValueText == "ForContext";
+            return true;
         }
 
-        if (invokedName is not null)
-        {
-            var name = invokedName.Identifier.ValueText;
-            if (name == "PushProperty" ||
-                (name == "ForContext" && typeArguments is { Arguments.Count: 1 }))
-            {
-                return true;
-            }
-        }
-
-        for (var i = 0; i < arguments.Count; i++)
-        {
-            if (!IsNonStringPrimitiveLiteral(arguments[i].Expression))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return typeArguments is { Arguments.Count: 1 } &&
+               GetInvokedSimpleName(invocation)?.Identifier.ValueText == "ForContext";
     }
 
     public static bool IsSimpleLiteralThatCannotBeExceptionOrComplex(ExpressionSyntax expression)
@@ -234,7 +225,14 @@ internal static class SyntaxFilters
             expression = unary.Operand;
         }
 
-        return expression is LiteralExpressionSyntax or InterpolatedStringExpressionSyntax;
+        if (expression is InterpolatedStringExpressionSyntax)
+        {
+            return true;
+        }
+
+        // Target-typed `default` can take an Exception or complex class type from the bound overload.
+        return expression is LiteralExpressionSyntax literal &&
+               !literal.IsKind(SyntaxKind.DefaultLiteralExpression);
     }
 
     public static bool IsNonNullSimpleLiteral(ExpressionSyntax expression)
@@ -257,29 +255,6 @@ internal static class SyntaxFilters
         return expression is LiteralExpressionSyntax literal &&
                !literal.IsKind(SyntaxKind.NullLiteralExpression) &&
                !literal.IsKind(SyntaxKind.DefaultLiteralExpression);
-    }
-
-    public static bool IsNonStringPrimitiveLiteral(ExpressionSyntax expression)
-    {
-        while (expression is ParenthesizedExpressionSyntax parenthesized)
-        {
-            expression = parenthesized.Expression;
-        }
-
-        if (expression is PrefixUnaryExpressionSyntax unary &&
-            (unary.IsKind(SyntaxKind.UnaryMinusExpression) ||
-             unary.IsKind(SyntaxKind.UnaryPlusExpression) ||
-             unary.IsKind(SyntaxKind.BitwiseNotExpression) ||
-             unary.IsKind(SyntaxKind.LogicalNotExpression)))
-        {
-            expression = unary.Operand;
-        }
-
-        return expression is LiteralExpressionSyntax literal &&
-               literal.Kind() is SyntaxKind.NumericLiteralExpression
-                   or SyntaxKind.TrueLiteralExpression
-                   or SyntaxKind.FalseLiteralExpression
-                   or SyntaxKind.CharacterLiteralExpression;
     }
 
     private static SimpleNameSyntax? GetInvokedSimpleName(InvocationExpressionSyntax invocation)

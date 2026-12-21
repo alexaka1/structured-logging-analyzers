@@ -10,6 +10,9 @@ public sealed class PackageVersionMatrixTests
 
     public static TheoryData<string> NLogVersions() => Theory(PackageVersionMatrix.NLog);
 
+    public static TheoryData<string> NLog6Versions() =>
+        Theory(PackageVersionMatrix.NLog.Where(v => v.StartsWith("6.", StringComparison.Ordinal)));
+
     public static TheoryData<string> MelVersions() => Theory(PackageVersionMatrix.MicrosoftExtensionsLogging);
 
     public static TheoryData<string> ZLoggerFormatStringVersions() => Theory(PackageVersionMatrix.ZLoggerFormatString);
@@ -86,6 +89,27 @@ public sealed class PackageVersionMatrixTests
                                 void M(Logger logger)
                                 {
                                     logger.Info("{|AASL0009:{myProperty}|}", System.Guid.NewGuid());
+                                }
+                            }
+                            """,
+            PackageVersionMatrix.NLogId,
+            version);
+    }
+
+    [Theory]
+    [MemberData(nameof(NLog6Versions))]
+    public Task NLog_6_concrete_logger_expands_params_span_arguments(string version)
+    {
+        return AnalyzerTestHost.VerifyPackageVersionAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, Exception ex)
+                                {
+                                    logger.Info("{A} {B} {C} {D}", 1, 2, 3, {|AASL0005:ex|});
+                                    logger.Info("{A} {B} {C} {|AASL0001:{D}|}", 1, 2, 3, new { Value = 5 });
                                 }
                             }
                             """,

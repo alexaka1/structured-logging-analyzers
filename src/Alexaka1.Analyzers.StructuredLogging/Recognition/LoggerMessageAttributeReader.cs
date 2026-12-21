@@ -18,34 +18,6 @@ internal readonly struct LoggerMessageTemplate
 
 internal static class LoggerMessageAttributeReader
 {
-    public static bool TryGet(
-        IMethodSymbol method,
-        KnownSymbols known,
-        CancellationToken cancellationToken,
-        out LoggerMessageTemplate template)
-    {
-        template = default;
-        foreach (var attribute in method.GetAttributes())
-        {
-            if (!LoggerMessageParameterMapper.IsLoggerMessageAttribute(attribute.AttributeClass, known))
-            {
-                continue;
-            }
-
-            var syntax = attribute.ApplicationSyntaxReference?.GetSyntax(cancellationToken) as AttributeSyntax;
-            if (syntax is null)
-            {
-                continue;
-            }
-
-            var expression = FindMessageExpression(attribute, syntax);
-            template = new LoggerMessageTemplate(syntax, expression);
-            return true;
-        }
-
-        return false;
-    }
-
     public static bool TryFindAttributeForDeclaration(
         IMethodSymbol method,
         MethodDeclarationSyntax methodDecl,
@@ -86,8 +58,7 @@ internal static class LoggerMessageAttributeReader
         {
             if (named.Key == "Message")
             {
-                message = named.Value.Value as string;
-                return true;
+                return TryReadStringConstant(named.Value, out message);
             }
         }
 
@@ -103,15 +74,42 @@ internal static class LoggerMessageAttributeReader
         {
             if (string.Equals(parameters[i].Name, "message", StringComparison.OrdinalIgnoreCase))
             {
-                message = i < attribute.ConstructorArguments.Length
-                    ? attribute.ConstructorArguments[i].Value as string
-                    : null;
-                return true;
+                if (i >= attribute.ConstructorArguments.Length)
+                {
+                    message = null;
+                    return true;
+                }
+
+                return TryReadStringConstant(attribute.ConstructorArguments[i], out message);
             }
         }
 
         message = null;
         return true;
+    }
+
+    private static bool TryReadStringConstant(TypedConstant constant, out string? message)
+    {
+        if (constant.Kind is TypedConstantKind.Array or TypedConstantKind.Error)
+        {
+            message = null;
+            return false;
+        }
+
+        if (constant.IsNull)
+        {
+            message = null;
+            return true;
+        }
+
+        if (constant.Kind == TypedConstantKind.Primitive && constant.Value is string text)
+        {
+            message = text;
+            return true;
+        }
+
+        message = null;
+        return false;
     }
 
     public static bool TryCreateTemplate(

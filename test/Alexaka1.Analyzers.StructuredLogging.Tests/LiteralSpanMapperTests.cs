@@ -133,8 +133,12 @@ public sealed class LiteralSpanMapperTests
         var start = map.Value.IndexOf("{Name}", StringComparison.Ordinal);
         Assert.Equal("{Name}", map.Value.Substring(start, "{Name}".Length));
         var text = map.Expression.SyntaxTree.GetText(TestContext.Current.CancellationToken);
-        Assert.Equal("{", text.ToString(map.Map[start].SourceSpan));
-        Assert.Equal("}", text.ToString(map.Map[start + "{Name}".Length - 1].SourceSpan));
+        var openSpan = map.TryGetSpan(start, 1);
+        var closeSpan = map.TryGetSpan(start + "{Name}".Length - 1, 1);
+        Assert.NotNull(openSpan);
+        Assert.NotNull(closeSpan);
+        Assert.Equal("{", text.ToString(openSpan.Value));
+        Assert.Equal("}", text.ToString(closeSpan.Value));
     }
 
     private static TemplateSourceMap Map(string source)

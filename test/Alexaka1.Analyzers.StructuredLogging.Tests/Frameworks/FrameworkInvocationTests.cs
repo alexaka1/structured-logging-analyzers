@@ -237,4 +237,31 @@ public sealed class FrameworkInvocationTests
                                                              }
                                                              """);
     }
+
+    [Fact]
+    public Task Custom_attributed_object_template_reports_non_constant_for_literal_and_variable()
+    {
+        return AnalyzerTestHost.VerifyAsync( /*lang=csharp*/ """
+                                                             using System;
+                                                             class C
+                                                             {
+                                                                 [MessageTemplateFormatMethod("template")]
+                                                                 static void Write(object template) { }
+
+                                                                 static void M()
+                                                                 {
+                                                                     Write({|AASL0007:42|});
+                                                                     int n = 42;
+                                                                     Write({|AASL0007:n|});
+                                                                 }
+                                                             }
+
+                                                             [AttributeUsage(AttributeTargets.Method)]
+                                                             sealed class MessageTemplateFormatMethodAttribute : Attribute
+                                                             {
+                                                                 public MessageTemplateFormatMethodAttribute(string name) { }
+                                                             }
+                                                             """,
+            requireSuccessfulCompilation: true);
+    }
 }

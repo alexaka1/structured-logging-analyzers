@@ -29,6 +29,7 @@ public sealed class PackageAndPerformanceTests
     // after SDK or Roslyn upgrades. Keep docs/performance-policy.md in sync.
     private static readonly TimeSpan MaxWallClock = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan MaxAnalyzerExecution = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan MaxFastWarmAnalyzerExecution = TimeSpan.FromMilliseconds(100);
     private const long UnrelatedAllocationDeltaLimitBytes = 16 * 1024 * 1024;
     private const long LoggingAllocationDeltaLimitBytes = 8 * 1024 * 1024;
     private const long AttributedMethodsAllocationDeltaLimitBytes = 32 * 1024 * 1024;
@@ -283,7 +284,8 @@ public sealed class PackageAndPerformanceTests
             "generic constructor parameters",
             CreateGenericConstructorsSource(3000),
             GenericConstructorsAllocationDeltaLimitBytes,
-            TestContext.Current.CancellationToken);
+            TestContext.Current.CancellationToken,
+            maxAnalyzerExecution: MaxFastWarmAnalyzerExecution);
         Assert.Empty(AaslDiagnostics(outcome.Diagnostics));
     }
 
@@ -330,9 +332,72 @@ public sealed class PackageAndPerformanceTests
         _output.WriteLine(
             $"{label} wall={outcome.WallClock.TotalMilliseconds:F0}ms exec={outcome.Telemetry.ExecutionTime.TotalMilliseconds:F0}ms concurrent={outcome.Telemetry.Concurrent}");
         Assert.True(
-            outcome.Telemetry.ExecutionTime < MaxAnalyzerExecution,
+            outcome.Telemetry.ExecutionTime < MaxFastWarmAnalyzerExecution,
             $"{label} analyzer execution took {outcome.Telemetry.ExecutionTime}");
         Assert.Empty(AaslDiagnostics(outcome.Diagnostics));
+    }
+
+    [Fact]
+    public async Task Analyzer_handles_concurrent_multifile_compilation_with_global_using_aliases()
+    {
+        const string source = /*lang=csharp*/ """
+                                              global using AliasedLogger = Microsoft.Extensions.Logging.ILogger<Other>;
+                                              global using AliasedLogMessageAttribute = Microsoft.Extensions.Logging.LoggerMessageAttribute;
+                                              public sealed class Other { }
+                                              """;
+        var additional = Enumerable.Range(0, 16)
+            .Select(i => (
+                $"/0/Service{i}.cs",
+                $$"""
+                  using System;
+                  using System.Collections.Generic;
+                  using Microsoft.Extensions.Logging;
+
+                  public partial class Service{{i}}
+                  {
+                      public Service{{i}}(List<int> list, int? count, IEnumerable<string> values) { }
+
+                      [Obsolete]
+                      public static void Ignored{{i}}() { }
+                  }
+
+                  public partial class LoggedService{{i}}
+                  {
+                      public LoggedService{{i}}(AliasedLogger logger) { }
+
+                      [AliasedLogMessage(EventId = {{i}}, Level = LogLevel.Information, Message = "Order {orderId}.")]
+                      public static partial void Write{{i}}(ILogger logger, int orderId);
+                  }
+                  """))
+            .ToArray();
+
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var sequential = await AnalyzerTestHost.AnalyzeAsync(
+            source,
+            additionalSources: additional,
+            concurrentAnalysis: false,
+            cancellationToken: cancellationToken);
+        AssertTelemetryShape(sequential.Telemetry);
+        var expected = DiagnosticKeys(sequential.Diagnostics);
+        Assert.Equal(16, sequential.Diagnostics.Count(d => d.Id == "AASL0004"));
+        Assert.Equal(16, sequential.Diagnostics.Count(d => d.Id == "AASL0009"));
+        Assert.Equal(16, sequential.Diagnostics.Count(d => d.Id == "AASL0011"));
+
+        var concurrentRuns = await Task.WhenAll(
+            Enumerable.Range(0, 4).Select(_ => AnalyzerTestHost.AnalyzeAsync(
+                source,
+                additionalSources: additional,
+                concurrentAnalysis: true,
+                cancellationToken: cancellationToken)));
+
+        foreach (var run in concurrentRuns)
+        {
+            AssertTelemetryShape(run.Telemetry);
+            Assert.Equal(expected, DiagnosticKeys(run.Diagnostics));
+            Assert.True(
+                run.Telemetry.ExecutionTime < MaxAnalyzerExecution,
+                $"Multi-file aliased analysis took {run.Telemetry.ExecutionTime}");
+        }
     }
 
     [Fact]
@@ -487,7 +552,8 @@ public sealed class PackageAndPerformanceTests
         string label,
         string source,
         long maxAllocationDeltaBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? maxAnalyzerExecution = null)
     {
         _ = await AnalyzerTestHost.AnalyzeAgainstControlAsync(
             source,
@@ -498,14 +564,15 @@ public sealed class PackageAndPerformanceTests
             EmptyAnalyzer.Instance,
             cancellationToken: cancellationToken);
         var outcome = measured.Analyzer;
+        var executionLimit = maxAnalyzerExecution ?? MaxAnalyzerExecution;
 
         AssertTelemetryShape(outcome.Telemetry);
         _output.WriteLine(
             $"{label} wall={outcome.WallClock.TotalMilliseconds:F0}ms exec={outcome.Telemetry.ExecutionTime.TotalMilliseconds:F0}ms analyzer-alloc={outcome.AllocatedBytes} control-alloc={measured.ControlAllocatedBytes} delta-alloc={measured.AllocationDeltaBytes} concurrent={outcome.Telemetry.Concurrent}");
         Assert.True(outcome.WallClock < MaxWallClock, $"{label} took {outcome.WallClock}");
         Assert.True(
-            outcome.Telemetry.ExecutionTime < MaxAnalyzerExecution,
-            $"{label} analyzer execution took {outcome.Telemetry.ExecutionTime}");
+            outcome.Telemetry.ExecutionTime < executionLimit,
+            $"{label} analyzer execution took {outcome.Telemetry.ExecutionTime} (limit {executionLimit})");
         Assert.True(
             measured.AllocationDeltaBytes < maxAllocationDeltaBytes,
             $"{label} allocation delta was {measured.AllocationDeltaBytes} bytes (limit {maxAllocationDeltaBytes}; analyzer {outcome.AllocatedBytes}; control {measured.ControlAllocatedBytes})");

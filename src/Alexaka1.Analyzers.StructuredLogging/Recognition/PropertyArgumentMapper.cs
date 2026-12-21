@@ -20,7 +20,7 @@ internal static class PropertyArgumentMapper
             arguments[1].Ordinal > template.Ordinal &&
             !(arguments[1].Parameter.IsParams && !arguments[1].ExpandedParamsElement))
         {
-            return new ExpressionSyntax?[] { arguments[1].Expression };
+            return [arguments[1].Expression];
         }
 
         var later = CollectLaterArguments(arguments, template);

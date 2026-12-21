@@ -190,4 +190,22 @@ public sealed class ExceptionAnalyzerTests
                                                              }
                                                              """);
     }
+
+    [Fact]
+    public Task Target_typed_default_exception_is_reported()
+    {
+        return AnalyzerTestHost.VerifyAsync( /*lang=csharp*/ """
+                                                             using System;
+                                                             using Serilog;
+                                                             class C
+                                                             {
+                                                                 void M()
+                                                                 {
+                                                                     Log.Error<Exception>("{Ex}", {|AASL0005:default|});
+                                                                     Log.Error<Exception>("{Ex}", {|AASL0005:default(Exception)|});
+                                                                 }
+                                                             }
+                                                             """,
+            requireSuccessfulCompilation: true);
+    }
 }

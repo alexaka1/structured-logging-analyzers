@@ -14,40 +14,37 @@ internal static class TemplateStyleRules
 {
     public static void AnalyzeNamed(
         SyntaxNodeAnalysisContext context,
-        TemplateSourceMap map,
+        ref TemplateTarget target,
         PropertyHole[] named,
         AnalyzerSettings settings,
         RegexCache regexCache,
-        Func<PropertyHole, bool>? skipHole,
-        bool allowRewrite,
         IReadOnlyList<ExpressionSyntax?>? argumentExpressions = null,
-        bool uniquifyDuplicates = false,
-        ResolvedTemplateSource? lazyRewriteSource = null)
+        bool uniquifyDuplicates = false)
     {
-        allowRewrite &= map.AllowRewrite;
         AnalyzeDuplicates(
             context,
-            map,
+            ref target,
             named,
-            skipHole,
-            allowRewrite,
             settings,
             argumentExpressions,
-            uniquifyDuplicates,
-            lazyRewriteSource);
-        AnalyzeNaming(context, map, named, settings, regexCache, skipHole, allowRewrite, lazyRewriteSource);
+            uniquifyDuplicates);
+        AnalyzeNaming(context, ref target, named, settings, regexCache);
     }
 
     public static void AnalyzePositional(
         SyntaxNodeAnalysisContext context,
-        TemplateSourceMap map,
+        ref TemplateTarget target,
         PropertyHole[] positional,
         IReadOnlyList<IParameterSymbol>? templateParameters,
         IReadOnlyList<ExpressionSyntax?>? argumentExpressions,
-        AnalyzerSettings settings,
-        bool allowRewrite)
+        AnalyzerSettings settings)
     {
-        allowRewrite &= map.AllowRewrite;
+        if (!target.TryGetMap(context.CancellationToken, out var map, out _))
+        {
+            return;
+        }
+
+        var allowRewrite = target.ResolveAllowRewrite(context.CancellationToken);
         var style = settings.GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
         string?[]? leafNames = null;
         string?[]? qualifiedNames = null;
@@ -140,25 +137,27 @@ internal static class TemplateStyleRules
     public static void AnalyzeTrailingPeriod(
         SyntaxNodeAnalysisContext context,
         SemanticModel model,
-        ExpressionSyntax expression,
-        TemplateSourceMap? preferredMap,
-        bool allowRewrite,
-        CancellationToken cancellationToken,
-        ResolvedTemplateSource? lazyRewriteSource = null)
+        ref TemplateTarget target,
+        CancellationToken cancellationToken)
     {
+        var value = target.Value;
+        if (value.Length == 0 || value[value.Length - 1] != '.')
+        {
+            return;
+        }
+
+        if (!target.TryGetMap(cancellationToken, out var preferredMap, out var expression) ||
+            expression is null)
+        {
+            return;
+        }
+
         var last = LastFragment(expression);
         var map = preferredMap;
-        var mappedLastFragment = ReferenceEquals(map?.Expression, last);
-        if (map is null || !ReferenceEquals(map.Expression, last))
+        var mappedLastFragment = ReferenceEquals(map.Expression, last);
+        if (!mappedLastFragment)
         {
-            if (!LiteralSpanMapper.TryMap(model, last, cancellationToken, out var fragmentMap))
-            {
-                if (map is null)
-                {
-                    return;
-                }
-            }
-            else
+            if (LiteralSpanMapper.TryMap(model, last, cancellationToken, out var fragmentMap))
             {
                 map = fragmentMap;
                 mappedLastFragment = true;
@@ -176,11 +175,7 @@ internal static class TemplateStyleRules
             return;
         }
 
-        if (lazyRewriteSource is { } lazySource)
-        {
-            allowRewrite = lazySource.ResolveAllowRewrite(cancellationToken);
-        }
-
+        var allowRewrite = target.ResolveAllowRewrite(cancellationToken);
         var span = mappedLastFragment
             ? map.TryGetSpan(text.Length - 1, 1) ?? last.Span
             : last.Span;
@@ -195,14 +190,11 @@ internal static class TemplateStyleRules
 
     private static void AnalyzeDuplicates(
         SyntaxNodeAnalysisContext context,
-        TemplateSourceMap map,
+        ref TemplateTarget target,
         PropertyHole[] named,
-        Func<PropertyHole, bool>? skipHole,
-        bool allowRewrite,
         AnalyzerSettings settings,
         IReadOnlyList<ExpressionSyntax?>? argumentExpressions,
-        bool uniquifyDuplicates,
-        ResolvedTemplateSource? lazyRewriteSource)
+        bool uniquifyDuplicates)
     {
         if (named.Length <= 1)
         {
@@ -212,25 +204,22 @@ internal static class TemplateStyleRules
         bool[]? duplicate = null;
         for (var i = 0; i < named.Length; i++)
         {
-            if (skipHole?.Invoke(named[i]) == true)
-            {
-                continue;
-            }
-
             var name = named[i].PropertyName;
             for (var j = i + 1; j < named.Length; j++)
             {
-                if (skipHole?.Invoke(named[j]) == true)
+                if (name != named[j].PropertyName)
                 {
                     continue;
                 }
 
-                if (name == named[j].PropertyName)
+                if (target.IsSpecialPlaceholder(name))
                 {
-                    duplicate ??= new bool[named.Length];
-                    duplicate[i] = true;
-                    duplicate[j] = true;
+                    break;
                 }
+
+                duplicate ??= new bool[named.Length];
+                duplicate[i] = true;
+                duplicate[j] = true;
             }
         }
 
@@ -239,19 +228,20 @@ internal static class TemplateStyleRules
             return;
         }
 
-        if (lazyRewriteSource is { } lazySource)
+        if (!target.TryGetMap(context.CancellationToken, out var map, out _))
         {
-            allowRewrite = lazySource.ResolveAllowRewrite(context.CancellationToken) && map.AllowRewrite;
+            return;
         }
 
+        var allowRewrite = target.ResolveAllowRewrite(context.CancellationToken);
         var style = settings.GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
         string?[]? leafNames = null;
         string?[]? qualifiedNames = null;
         if (allowRewrite && uniquifyDuplicates)
         {
             SuggestDuplicateNames(
+                ref target,
                 named,
-                skipHole,
                 duplicate,
                 argumentExpressions,
                 style,
@@ -316,8 +306,8 @@ internal static class TemplateStyleRules
     }
 
     private static void SuggestDuplicateNames(
+        ref TemplateTarget target,
         PropertyHole[] named,
-        Func<PropertyHole, bool>? skipHole,
         bool[] duplicate,
         IReadOnlyList<ExpressionSyntax?>? argumentExpressions,
         PropertyNamingStyle style,
@@ -330,7 +320,7 @@ internal static class TemplateStyleRules
         var usedQualified = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < named.Length; i++)
         {
-            if (skipHole?.Invoke(named[i]) == true || !duplicate[i])
+            if (!duplicate[i] || target.IsSpecialPlaceholder(named[i].PropertyName))
             {
                 usedPrimary.Add(named[i].PropertyName);
                 usedQualified.Add(named[i].PropertyName);
@@ -389,24 +379,17 @@ internal static class TemplateStyleRules
 
     private static void AnalyzeNaming(
         SyntaxNodeAnalysisContext context,
-        TemplateSourceMap map,
+        ref TemplateTarget target,
         PropertyHole[] named,
         AnalyzerSettings settings,
-        RegexCache regexCache,
-        Func<PropertyHole, bool>? skipHole,
-        bool allowRewrite,
-        ResolvedTemplateSource? lazyRewriteSource)
+        RegexCache regexCache)
     {
         var style = settings.GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
-        var resolvedLazy = lazyRewriteSource is null;
+        TemplateSourceMap? map = null;
+        var allowRewrite = false;
         foreach (var hole in named)
         {
-            if (skipHole?.Invoke(hole) == true || string.IsNullOrEmpty(hole.PropertyName))
-            {
-                continue;
-            }
-
-            if (settings.IsIgnored(hole.PropertyName, regexCache, DiagnosticIds.InconsistentTemplatePropertyNaming))
+            if (string.IsNullOrEmpty(hole.PropertyName))
             {
                 continue;
             }
@@ -418,11 +401,24 @@ internal static class TemplateStyleRules
                 continue;
             }
 
-            if (!resolvedLazy)
+            if (target.IsSpecialPlaceholder(hole.PropertyName))
             {
-                allowRewrite = lazyRewriteSource!.Value.ResolveAllowRewrite(context.CancellationToken) &&
-                               map.AllowRewrite;
-                resolvedLazy = true;
+                continue;
+            }
+
+            if (settings.IsIgnored(hole.PropertyName, regexCache, DiagnosticIds.InconsistentTemplatePropertyNaming))
+            {
+                continue;
+            }
+
+            if (map is null)
+            {
+                if (!target.TryGetMap(context.CancellationToken, out map, out _))
+                {
+                    return;
+                }
+
+                allowRewrite = target.ResolveAllowRewrite(context.CancellationToken);
             }
 
             var properties = ImmutableDictionary<string, string?>.Empty

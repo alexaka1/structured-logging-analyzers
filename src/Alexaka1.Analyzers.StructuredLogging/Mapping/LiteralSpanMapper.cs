@@ -20,7 +20,7 @@ internal readonly struct MappedChar
 internal sealed class TemplateSourceMap
 {
     private readonly int _directSourceStart;
-    private MappedChar[]? _map;
+    private readonly MappedChar[]? _map;
 
     public TemplateSourceMap(string value, MappedChar[] map, ExpressionSyntax expression, bool allowRewrite)
     {
@@ -40,26 +40,6 @@ internal sealed class TemplateSourceMap
     }
 
     public string Value { get; }
-
-    public MappedChar[] Map
-    {
-        get
-        {
-            if (_map is not null)
-            {
-                return _map;
-            }
-
-            var materialized = new MappedChar[Value.Length];
-            for (var i = 0; i < materialized.Length; i++)
-            {
-                materialized[i] = new MappedChar(new TextSpan(_directSourceStart + i, 1));
-            }
-
-            _map = materialized;
-            return materialized;
-        }
-    }
 
     public ExpressionSyntax Expression { get; }
 
@@ -205,32 +185,13 @@ internal static class LiteralSpanMapper
             return true;
         }
 
-        MappedChar[] chars;
-        var allowRewrite = true;
-        if (IsRaw(source))
+        if (!TryMapLiteralToken(token, out var mappedValue, out var chars, out var allowRewrite))
         {
-            if (!TryMapRaw(source, spanStart, value, out chars))
-            {
-                map = null!;
-                return false;
-            }
-        }
-        else if (IsVerbatim(source))
-        {
-            chars = MapVerbatim(source, spanStart, value);
-        }
-        else
-        {
-            chars = MapRegular(source, spanStart, value);
+            map = null!;
+            return false;
         }
 
-        if (chars.Length != value.Length)
-        {
-            chars = FallbackMap(token.Span, value);
-            allowRewrite = false;
-        }
-
-        map = new TemplateSourceMap(value, chars, expression, allowRewrite);
+        map = new TemplateSourceMap(mappedValue, chars, expression, allowRewrite);
         return true;
     }
 
@@ -297,11 +258,25 @@ internal static class LiteralSpanMapper
         SyntaxToken token,
         List<(string Value, MappedChar[] Chars, bool AllowRewrite)> fragments)
     {
-        var value = token.ValueText;
+        if (!TryMapLiteralToken(token, out var value, out var map, out var allowRewrite))
+        {
+            return false;
+        }
+
+        fragments.Add((value, map, allowRewrite));
+        return true;
+    }
+
+    private static bool TryMapLiteralToken(
+        SyntaxToken token,
+        out string value,
+        out MappedChar[] map,
+        out bool allowRewrite)
+    {
+        value = token.ValueText;
         var source = token.Text;
         var spanStart = token.SpanStart;
-        MappedChar[] map;
-        var allowRewrite = true;
+        allowRewrite = true;
 
         if (IsRaw(source))
         {
@@ -325,7 +300,6 @@ internal static class LiteralSpanMapper
             allowRewrite = false;
         }
 
-        fragments.Add((value, map, allowRewrite));
         return true;
     }
 

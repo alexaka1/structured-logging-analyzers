@@ -146,9 +146,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     private static void ReportGeneratedLoggingSemanticConventions(
         SyntaxNodeAnalysisContext context,
         AnalyzerSettings settings,
-        Location location,
-        PropertyHole[] named,
-        LoggerMessageParameters parameters)
+        ref TemplateTarget target,
+        PropertyHole[] named)
     {
         if (!settings.TemplateNamingIsSemanticConventions)
         {
@@ -157,10 +156,16 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
 
         foreach (var hole in named)
         {
-            if (LoggerMessageParameterMapper.IsSpecialPlaceholder(parameters, hole.PropertyName) ||
-                PropertyNaming.Suggest(hole.PropertyName, PropertyNamingStyle.SemanticConventions).IndexOf('.') < 0)
+            if (PropertyNaming.Suggest(hole.PropertyName, PropertyNamingStyle.SemanticConventions).IndexOf('.') < 0 ||
+                target.IsSpecialPlaceholder(hole.PropertyName))
             {
                 continue;
+            }
+
+            var location = target.ResolveAttributeNameLocation(context.CancellationToken);
+            if (location is null)
+            {
+                return;
             }
 
             context.ReportDiagnostic(Diagnostic.Create(
@@ -306,14 +311,13 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         var parsed = MessageTemplateParser.Parse(map.Value);
         var allowDestructuring = classifier.SupportsDestructuringOperator(method);
         var settings = GetSettings(invocation.SyntaxTree, context.Options, settingsCache);
-        AnalyzeTemplateRules(context, template, arguments, parsed, map, settings, regexCache,
+        var target = TemplateTarget.FromMap(map, template.Expression, allowRewrite: true);
+        AnalyzeTemplateRules(context, template, arguments, parsed, ref target, map, settings, regexCache,
             allowDestructuring);
         TemplateStyleRules.AnalyzeTrailingPeriod(
             context,
             context.SemanticModel,
-            template.Expression,
-            map,
-            allowRewrite: true,
+            ref target,
             context.CancellationToken);
     }
 
@@ -322,6 +326,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         BoundTemplateArgument template,
         List<BoundTemplateArgument> arguments,
         ParsedTemplate parsed,
+        ref TemplateTarget target,
         TemplateSourceMap map,
         AnalyzerSettings settings,
         RegexCache regexCache,
@@ -331,15 +336,14 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         {
             TemplateStyleRules.AnalyzePositional(
                 context,
-                map,
+                ref target,
                 parsed.PositionalProperties,
                 templateParameters: null,
                 PropertyArgumentMapper.ArgumentsForPositionalNames(
                     arguments,
                     template,
                     parsed.PositionalProperties.Length),
-                settings,
-                allowRewrite: true);
+                settings);
         }
 
         if (parsed.NamedProperties is null)
@@ -354,12 +358,10 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
 
         TemplateStyleRules.AnalyzeNamed(
             context,
-            map,
+            ref target,
             named,
             settings,
             regexCache,
-            skipHole: null,
-            allowRewrite: true,
             argumentExpressions,
             uniquifyDuplicates: true);
 
@@ -380,11 +382,6 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         UsingAliasCache usingAliases)
     {
-        if (known.LoggerMessageAttribute is null && known.Logger is null)
-        {
-            return;
-        }
-
         var methodDecl = (MethodDeclarationSyntax)context.Node;
         if (methodDecl.AttributeLists.Count == 0)
         {
@@ -410,7 +407,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         }
 
         var settings = GetSettings(methodDecl.SyntaxTree, context.Options, settingsCache);
-        ParsedTemplate? preParsed = null;
+        TemplateTarget target;
         if (!methodDecl.ContainsDiagnostics &&
             LoggerMessageAttributeReader.TryReadConstantMessage(attribute, out var constantMessage))
         {
@@ -419,152 +416,74 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            preParsed = MessageTemplateParser.Parse(constantMessage);
-            if (!NeedsLoggerMessageDiagnostics(constantMessage, preParsed, settings, regexCache))
+            target = TemplateTarget.FromLoggerMessageConstant(
+                constantMessage,
+                context.SemanticModel,
+                attribute,
+                method,
+                known,
+                constTemplateExclusivity,
+                identifierTokensByType,
+                semanticModels);
+        }
+        else
+        {
+            if (!LoggerMessageAttributeReader.TryCreateTemplate(attribute, context.CancellationToken, out var template))
             {
                 return;
             }
+
+            if (template.Expression is not null && template.Expression.ContainsDiagnostics)
+            {
+                return;
+            }
+
+            var source = ConstTemplateMapper.Resolve(
+                context.SemanticModel,
+                template.Expression,
+                method,
+                constTemplateExclusivity,
+                identifierTokensByType,
+                semanticModels,
+                context.CancellationToken);
+
+            if (source.Map is null)
+            {
+                return;
+            }
+
+            target = TemplateTarget.FromResolvedLoggerMessage(source, template.Attribute, method, known);
         }
 
-        if (!LoggerMessageAttributeReader.TryCreateTemplate(attribute, context.CancellationToken, out var template))
-        {
-            return;
-        }
-
-        if (template.Expression is not null && template.Expression.ContainsDiagnostics)
-        {
-            return;
-        }
-
-        var source = ConstTemplateMapper.Resolve(
-            context.SemanticModel,
-            template.Expression,
-            method,
-            constTemplateExclusivity,
-            identifierTokensByType,
-            semanticModels,
-            context.CancellationToken);
-
-        if (source.Map is null)
-        {
-            return;
-        }
-
-        var parsed = preParsed ?? MessageTemplateParser.Parse(source.Map.Value);
+        var parsed = MessageTemplateParser.Parse(target.Value);
 
         if (parsed.PositionalProperties != null)
         {
-            var parameters = LoggerMessageParameterMapper.Classify(method, known, includeTemplateParameters: true);
             TemplateStyleRules.AnalyzePositional(
                 context,
-                source.Map,
+                ref target,
                 parsed.PositionalProperties,
-                parameters.TemplateParameters,
+                target.GetLoggerMessageTemplateParameters(),
                 argumentExpressions: null,
-                settings,
-                source.ResolveAllowRewrite(context.CancellationToken));
+                settings);
         }
 
         if (parsed.NamedProperties != null)
         {
-            var parameters = LoggerMessageParameterMapper.Classify(method, known, includeTemplateParameters: false);
-
-            bool Skip(PropertyHole hole) =>
-                LoggerMessageParameterMapper.IsSpecialPlaceholder(parameters, hole.PropertyName);
-
-            ReportGeneratedLoggingSemanticConventions(
-                context, settings, template.Attribute.Name.GetLocation(), parsed.NamedProperties, parameters);
+            ReportGeneratedLoggingSemanticConventions(context, settings, ref target, parsed.NamedProperties);
             TemplateStyleRules.AnalyzeNamed(
                 context,
-                source.Map,
+                ref target,
                 parsed.NamedProperties,
                 settings,
-                regexCache,
-                Skip,
-                allowRewrite: !source.IsAllowRewritePending && source.ResolveAllowRewrite(context.CancellationToken),
-                lazyRewriteSource: source.IsAllowRewritePending ? source : null);
+                regexCache);
         }
 
-        if (source.Expression is not null)
-        {
-            TemplateStyleRules.AnalyzeTrailingPeriod(
-                context,
-                context.SemanticModel,
-                source.Expression,
-                source.Map,
-                allowRewrite: !source.IsAllowRewritePending && source.ResolveAllowRewrite(context.CancellationToken),
-                context.CancellationToken,
-                lazyRewriteSource: source.IsAllowRewritePending ? source : null);
-        }
-    }
-
-    private static bool NeedsLoggerMessageDiagnostics(
-        string message,
-        ParsedTemplate parsed,
-        AnalyzerSettings settings,
-        RegexCache regexCache)
-    {
-        if (message.Length > 0 && message[message.Length - 1] == '.')
-        {
-            return true;
-        }
-
-        if (parsed.PositionalProperties != null)
-        {
-            return true;
-        }
-
-        var named = parsed.NamedProperties;
-        if (named is null || named.Length == 0)
-        {
-            return false;
-        }
-
-        if (named.Length > 1)
-        {
-            for (var i = 0; i < named.Length; i++)
-            {
-                var name = named[i].PropertyName;
-                for (var j = i + 1; j < named.Length; j++)
-                {
-                    if (name == named[j].PropertyName)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        var style = settings.GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
-        var checkSemConv = style == PropertyNamingStyle.SemanticConventions;
-        for (var i = 0; i < named.Length; i++)
-        {
-            var name = named[i].PropertyName;
-            if (string.IsNullOrEmpty(name))
-            {
-                continue;
-            }
-
-            if (checkSemConv &&
-                PropertyNaming.Suggest(name, PropertyNamingStyle.SemanticConventions).IndexOf('.') >= 0)
-            {
-                return true;
-            }
-
-            if (settings.IsIgnored(name, regexCache, DiagnosticIds.InconsistentTemplatePropertyNaming))
-            {
-                continue;
-            }
-
-            var suggested = PropertyNaming.Suggest(name, style);
-            if (!string.Equals(suggested, name, StringComparison.Ordinal) &&
-                !ExpressionPropertyName.IsPositionalName(suggested))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        TemplateStyleRules.AnalyzeTrailingPeriod(
+            context,
+            context.SemanticModel,
+            ref target,
+            context.CancellationToken);
     }
 
     private static void AnalyzeAnonymousAndComplex(
