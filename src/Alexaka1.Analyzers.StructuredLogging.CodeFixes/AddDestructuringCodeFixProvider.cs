@@ -97,7 +97,9 @@ public sealed class AddDestructuringCodeFixProvider : CodeFixProvider
         var attributeArgument = token.Parent?.FirstAncestorOrSelf<AttributeArgumentSyntax>();
         var argument = token.Parent?.FirstAncestorOrSelf<ArgumentSyntax>();
         var expression = attributeArgument?.Expression ??
-                         argument?.Expression ?? token.Parent?.FirstAncestorOrSelf<ExpressionSyntax>();
+                         argument?.Expression ??
+                         // Logical offsets are relative to the whole initializer of a constant template.
+                         token.Parent?.FirstAncestorOrSelf<EqualsValueClauseSyntax>()?.Value;
         if (expression is null)
         {
             return null;

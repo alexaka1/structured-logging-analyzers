@@ -119,17 +119,25 @@ its template hole.
 
 ZLogger 1.x value overloads name the template parameter `format`, while
 zero-value overloads name it `message`. Both forms receive template rules
-when the selected parameter is a string.
+when the selected parameter is a string. ZLogger 1.x accepts only numeric
+holes and throws on named ones, so the rules about holes (AASL0001, AASL0002,
+AASL0006, AASL0008, and AASL0009) do not apply to ZLogger calls. AASL0005,
+AASL0007, and AASL0011 do.
 
 ## Mixed templates
 
 Templates that mix positional and named holes are treated as named
-templates. `AASL0008` is not reported for mixed templates.
+templates. `AASL0008` is not reported for mixed templates. Names that Serilog
+prints as text do not count, so `{Hello World} {0}` is still positional there.
 
 ## Non-constant templates
 
 Most template-parsing rules skip dynamic templates. Exception placement
 (`AASL0005`) still runs. The analyzer does not return early after `AASL0007`.
+
+A constant `null` and `string.Empty` are not dynamic templates. A method
+marked with `MessageTemplateFormatMethodAttribute` may forward its own template
+parameter: its callers are checked instead.
 
 ## Exception placement
 
@@ -152,8 +160,10 @@ find an override of `Object.ToString()`, with these exceptions:
 - `string`
 - `Guid`
 - nullable types unwrap to the underlying type
+- arrays and generic enumerables inspect the element type, including nested
+  collections
 - exact `System.Collections.Generic.Dictionary<TKey,TValue>` inspects `TKey`
-- other generic enumerables inspect the element type
+- reflection members and delegates, which Serilog logs as scalars
 - interfaces, structs, type parameters, and error types are not flagged
 - anonymous objects are flagged by creation syntax, not `ToString()` heuristics
 
@@ -163,7 +173,11 @@ Property names are normalized as follows:
 
 - Split on non-alphanumeric separators, camelCase and acronym boundaries,
   and a digit followed by an uppercase letter (`Utf8Bytes` is `Utf8` +
-  `Bytes`). A letter followed by a digit stays in the same word.
+  `Bytes`). A letter followed by a digit stays in the same word. A final
+  plural `s` belongs to its acronym (`UserIDs` is `User` + `IDs`).
+- A name is not reported when its suggestion, or a dotted part of it, would start
+  with a digit, because Serilog prints such holes as text. `SourceContext`, which Serilog
+  reads itself, is always accepted as a context property name and never suggested.
 - `pascal_case`: capitalize each word; remaining letters in a word are
   lowercased (`MY_IGNORED` → `MyIgnored`).
 - `camel_case`: PascalCase then decapitalize the first letter.
@@ -181,13 +195,21 @@ Property names are normalized as follows:
   not a substitute: it would rewrite `http.response.status_code` to
   `http.response.status.code`.
 
+Serilog before 4.2.0 prints holes with dotted names as text. Do not use
+`elastic_naming` or dotted `semantic_conventions` names with those versions.
+
 ## Contextual loggers
 
 Primary constructors are analyzed for contextual logger mismatches.
 Serilog `ForContext<T>()` calls are checked on `Serilog.ILogger`, concrete
 `Serilog.Core.Logger`, other `ILogger` implementations, and `Serilog.Log`.
 Unresolved category and `ForContext<T>` type arguments are skipped until the
-compiler can bind the type.
+compiler can bind the type. Type parameters are skipped because the caller or
+derived type chooses the category.
+
+A logger meant for another object is not a mismatch: `ForContext<Worker>()`
+passed directly to `new Worker(...)` is skipped, and so are the other
+`ILogger<T>` parameters of a constructor that also takes a correct logger.
 
 ## Parser
 
@@ -208,7 +230,8 @@ The parser follows the public message-template grammar for:
   or `,` (`{Timestamp:HH:mm:ss}`, `{Value:#,0}`). A trailing `:` means no
   format, so `{Value:}` and `{Value,10:}` remain holes. `{Bad: {Good}}` is one
   hole whose format is ` {Good`, not a nested property.
-- malformed holes become text; a later or nested valid hole is still parsed
+- a malformed hole is text through its closing brace; a later valid hole is
+  still parsed. `{"id": {Id}}` contains no hole
 - A hole is positional only when its name parses as a non-negative `Int32`.
   `{00}` is positional; `{ 0}` and `{999999999999}` are named
 - all-positional vs named vs mixed classification as above
@@ -220,10 +243,14 @@ names instead of treating the whole hole as text. Serilog 4.4 treats
 `{Hello World}` as literal text, while Microsoft.Extensions.Logging accepts
 it as a hole. AASL0009 and AASL0006 rename fixes are withheld for names containing
 whitespace to preserve Serilog's logged output; the diagnostics still report.
-For `{Hello World} {Id}`, Serilog's runtime parser returns only
-one property token, `Id`, while the analyzer recognizes two holes. On Serilog
-calls this can shift argument-to-hole alignment for AASL0001, AASL0002,
-AASL0005, AASL0006, and AASL0008, including which hole the AASL0005 fix removes.
+On Serilog calls such a hole consumes no argument, so in
+`{Hello World} {Id}` the first value belongs to `Id`. The same applies to names
+with a dotted part that is empty or starts with a digit, such as `{9Id}` and
+`{event.2fa}`.
+
+Names containing `-`, such as `{user-id}`, are holes on
+Microsoft.Extensions.Logging and NLog calls and text everywhere else. These
+libraries also accept spaces around an alignment, as in `{Id, 5}`.
 
 ## Literal mapping
 
@@ -255,14 +282,14 @@ period, `AASL0011` points at that fragment and remains diagnostic-only.
 |---|---|---|
 | [AASL0001](rules/AASL0001.md), [AASL0002](rules/AASL0002.md) | Insert `@` after `{` | Full for safely mappable Serilog-like invocations only (not MEL, ZLogger, or `LoggerMessage.Define` / `DefineScope`). Constant fields and concatenations with unmappable fragments keep the diagnostic but have no fix. |
 | [AASL0003](rules/AASL0003.md) | Add `destructureObjects: true` | `LogContext.PushProperty` with exactly two arguments; named and reordered `name` / `value` arguments are bound by parameter. |
-| [AASL0004](rules/AASL0004.md) | Replace logger category with the containing type | `ILogger<T>` constructor / primary-constructor parameters and matching fields/properties in that type. `ForContext<T>()` type argument only; conditional-access calls are diagnosed, but the type-argument fix is offered for direct member-access calls. Nested types are left alone. |
-| [AASL0005](rules/AASL0005.md) | Move exception before the template | Inserts the exception argument immediately before the message template (after EventId/LogLevel) and removes the aligned hole (in bound parameter order) when the template is a mappable constant. Interpolated or otherwise non-constant templates move the argument only. Reduced and explicit static MEL extension calls are both supported. Not offered when another argument already binds the exception parameter, when the diagnosed exception precedes the template in source, when the moved call does not bind to an exception overload, when an aligned hole in a known constant template cannot be safely removed within a single literal token, when removing the exception argument would invalidate remaining positional holes (including mixed templates that become all-positional with mismatched indices), or when crossed arguments declare or write a variable accessed by the exception expression. |
+| [AASL0004](rules/AASL0004.md) | Replace logger category with the containing type | `ILogger<T>` constructor / primary-constructor parameters and matching fields/properties in that type. `ForContext<T>()` type argument only; conditional-access calls are diagnosed, but the type-argument fix is offered for direct member-access calls. Nested types are left alone. Withheld when the change would cause a compiler error in the same file, for example in a static class or when the logger is passed to a member that needs the original type. |
+| [AASL0005](rules/AASL0005.md) | Move exception before the template | Inserts the exception argument immediately before the message template (after EventId/LogLevel) and removes the aligned hole (in bound parameter order) when the template is a mappable constant. Only one adjoining space is removed with the hole, never a line break. Non-constant templates move the argument only, and only when the exception is the only value. Reduced and explicit static MEL extension calls are both supported. Not offered when another argument already binds the exception parameter, when the diagnosed exception precedes the template in source, when the moved call does not bind to an exception overload, when an aligned hole in a known constant template cannot be safely removed within a single literal token, when removing the exception argument would invalidate remaining positional holes (including mixed templates that become all-positional with mismatched indices), when crossed arguments declare or write a variable, field, or property accessed by the exception expression, when both the exception and a crossed argument call code whose order could matter (property reads are assumed to have no side effects), when removing the only value would make the library print `{{` and `}}` as written, when a remaining array or `null` value would become the whole `params` array, when a Microsoft.Extensions.Logging or NLog template contains a name this parser does not recognize, such as `{Elapsed (ms)}`, when a mixed NLog template would then start with a positional hole, or when the argument list contains preprocessor directives. |
 | [AASL0006](rules/AASL0006.md) | Rename duplicate holes to unique names | Invocations only. Subsequent holes are uniquified (`{Test}` `{Test2}`), or renamed from argument identifiers when those can be derived. Leaf and qualified primary suggestions share one used-name set. Qualified names are a second action when they differ. Not offered for `[LoggerMessage]` (renaming a hole would not add a C# parameter). Holes whose names contain whitespace stay diagnostic-only because Serilog treats them as literal text and renaming them would change the logged output. |
-| [AASL0008](rules/AASL0008.md) | Rename positional hole | `[LoggerMessage]` when the remaining parameters match the holes. Invocations when the aligned argument has a derivable identifier (`order.Id` → `{Id}`). Qualified names as a second action when they differ. Not offered for literals, anonymous objects, `LoggerMessage.Define` / `DefineScope`, a params array passed as a single variable, or positional templates whose indices are not sequential from zero (`{0}`, `{1}`, …). |
-| [AASL0009](rules/AASL0009.md) | Rename hole to suggested name | Full when the source map is rewriteable; also `[LoggerMessage]` attribute strings. Unmappable and shared-constant templates remain diagnostic-only. Holes whose names contain whitespace stay diagnostic-only because Serilog treats them as literal text and renaming them would change the logged output. |
+| [AASL0008](rules/AASL0008.md) | Rename positional hole | `[LoggerMessage]` when the remaining parameters match the holes and the new name matches its parameter, ignoring case. NLog templates with several holes get one action, on the first hole, that renames all of them. Invocations when the aligned argument has a derivable identifier (`order.Id` → `{Id}`). Qualified names as a second action when they differ. Not offered for literals, anonymous objects, `LoggerMessage.Define` / `DefineScope`, a params array passed as a single variable, or positional templates whose indices are not sequential from zero (`{0}`, `{1}`, …). |
+| [AASL0009](rules/AASL0009.md) | Rename hole to suggested name | Full when the source map is rewriteable; also `[LoggerMessage]` attribute strings when the new name matches a template parameter, ignoring case. Withheld when the new name equals the current or suggested name of a different hole, or when the name is split across literals. Unmappable and shared-constant templates remain diagnostic-only. Holes whose names contain whitespace stay diagnostic-only because Serilog treats them as literal text and renaming them would change the logged output. |
 | [AASL0010](rules/AASL0010.md) | Replace `PushProperty` name | Full for a string literal `name` argument, including named/reordered calls. Constant identifiers and concatenations remain diagnostic-only. |
-| [AASL0011](rules/AASL0011.md) | Remove trailing `.` | Full when the diagnostic span contains exactly the period; unmappable and shared-constant templates remain diagnostic-only. |
-| [AASL0007](rules/AASL0007.md) | Convert interpolation | Partial: deterministic leaf names; extra action uses qualified names when they differ. Escaped braces remain escaped. No fix is offered when an interpolation value is ref-like or a pointer, because the generated object argument would not compile, or when the logging method cannot accept the extracted values, as with `LoggerMessage.Define` / `DefineScope`. |
+| [AASL0011](rules/AASL0011.md) | Remove trailing `.` | Full when the diagnostic span contains exactly the period. An emptied single-line raw string becomes `""`; no fix is offered when a quote would join its closing quotes. Unmappable and shared-constant templates remain diagnostic-only. |
+| [AASL0007](rules/AASL0007.md) | Convert interpolation | Partial: deterministic leaf names; extra action uses qualified names when they differ. Escaped braces remain escaped. Constant alignments are written as numbers. No fix is offered when the text contains braces and the call already passes values, because `{{Name}}` is then a real hole at runtime; for ZLogger; when a lone array or `null` value would become the whole `params` array; when an interpolation contains comments outside its expression; when the call would bind to an overload that takes no template; when an interpolation value is ref-like or a pointer, because the generated object argument would not compile, or when the logging method cannot accept the extracted values, as with `LoggerMessage.Define` / `DefineScope`. |
 
 No code fix for [AASL0012](rules/AASL0012.md): with template naming set to
 `semantic_conventions`, it reports only when a parsed, non-special named

@@ -1,6 +1,8 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
+using Alexaka1.Analyzers.StructuredLogging.Parsing;
+
 namespace Alexaka1.Analyzers.StructuredLogging.Recognition;
 
 internal sealed class LoggingInvocationClassifier
@@ -38,6 +40,14 @@ internal sealed class LoggingInvocationClassifier
             ? cached
             : _templateParameterNames.GetOrAdd(original, _resolveTemplateParameterName);
     }
+
+    public TemplateDialect GetDialect(IMethodSymbol method) =>
+        IsNLogType(method.ContainingType) || (!SupportsDestructuringOperator(method) && !IsZLogger(method))
+            ? TemplateDialect.MicrosoftOrNLog
+            : TemplateDialect.Serilog;
+
+    public static bool IsNLogType(INamedTypeSymbol? type) =>
+        type?.ContainingNamespace is { Name: "NLog", ContainingNamespace.IsGlobalNamespace: true };
 
     public static bool IsSerilogPushProperty(IMethodSymbol method)
     {
@@ -163,18 +173,8 @@ internal sealed class LoggingInvocationClassifier
     {
         foreach (var attribute in method.GetAttributes())
         {
-            var attrClass = attribute.AttributeClass;
-            if (attrClass is null)
-            {
-                continue;
-            }
-
-            if (attrClass.Name != MessageTemplateFormatMethodAttribute)
-            {
-                continue;
-            }
-
-            if (attribute.ConstructorArguments.Length > 0 &&
+            if (attribute.AttributeClass?.Name == MessageTemplateFormatMethodAttribute &&
+                attribute.ConstructorArguments.Length > 0 &&
                 attribute.ConstructorArguments[0].Value is string parameterName)
             {
                 return parameterName;
@@ -254,7 +254,7 @@ internal sealed class LoggingInvocationClassifier
             : LoggerMessageParameterMapper.IsMicrosoftLoggingType(containing, "LoggerExtensions");
     }
 
-    private bool IsZLogger(IMethodSymbol method)
+    public bool IsZLogger(IMethodSymbol method)
     {
         var containing = method.ContainingType;
         if (containing is null)

@@ -1,0 +1,243 @@
+using Alexaka1.Analyzers.StructuredLogging.CodeFixes;
+using Alexaka1.Analyzers.StructuredLogging.Tests.Infrastructure;
+
+using Xunit;
+
+namespace Alexaka1.Analyzers.StructuredLogging.Tests.Fixes;
+
+/// <summary>Rewrites that must either produce the exact safe result or not be offered.</summary>
+public sealed class UnsafeRewriteTests
+{
+    private const string SnakeCase = "dotnet_code_quality.AASL.property_naming = snake_case";
+
+    private static string Wrap(string statement) =>
+        $$"""
+          #nullable enable
+          using System;
+          using Microsoft.Extensions.Logging;
+          using Serilog;
+          using Serilog.Context;
+          using ZLogger;
+          class C
+          {
+              const int Width = 5;
+              static int Next() => 1;
+              static Exception Make() => new Exception();
+              static Exception? error;
+              static bool TryRead(out Exception? e) { e = null; return true; }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Audit(string template, params object[] values) { }
+              static void Audit(string message, int eventId) { }
+              void M(ILogger<C> mel, ILogger<C>? maybe, NLog.Logger nlog, Exception ex, string name, int id, string[] names)
+              {
+                  {{statement}}
+              }
+          }
+          """;
+
+    private static Task VerifyAsync(string id, Type provider, string statement, string? expected) =>
+        expected is null
+            ? AnalyzerTestHost.VerifyNoFixAsync(Wrap(statement), id, provider)
+            : AnalyzerTestHost.VerifyFixAsync(Wrap(statement), Wrap(expected), id, provider);
+
+    [Theory]
+    [InlineData("""maybe?.LogInformation({|AASL0007:$"x {id}"|});""", """maybe?.LogInformation("x {Id}", id);""")]
+    [InlineData("""mel.LogInformation({|AASL0007:$"{id,Width}"|});""", """mel.LogInformation("{Id,5}", id);""")]
+    [InlineData("mel.LogError(\n    ex, // why\n    {|AASL0007:$\"x {id}\"|});",
+        "mel.LogError(\n    ex, // why\n    \"x {Id}\", id);")]
+    [InlineData("""mel.LogInformation({|AASL0007:$"{id.ToString()} {string.Join(",", names)}"|});""",
+        """mel.LogInformation("{Id} {Value}", id.ToString(), string.Join(",", names));""")]
+    [InlineData("""mel.LogInformation({|AASL0007:$"{{Name}} {id}"|}, name);""", null)]
+    [InlineData("""mel.LogInformation({|AASL0007:$"{{{name}}} {id}"|}, name);""", null)]
+    [InlineData("""mel.LogInformation({|AASL0007:$"{names}"|});""", null)]
+    [InlineData("""maybe?.LogInformation({|AASL0007:$"{names}"|});""", null)]
+    [InlineData("""mel.LogInformation({|AASL0007:$"{ /* keep */ id}"|});""", null)]
+    [InlineData("""Audit({|AASL0007:$"x {id}"|});""", null)]
+    [InlineData("""mel.LogInformation({|AASL0007:$"{null}"|});""", null)]
+    [InlineData("""mel.ZLogInformation({|AASL0007:$"{id}"|});""", null)]
+    public Task Convert_interpolation(string statement, string? expected) =>
+        VerifyAsync("AASL0007", typeof(ConvertInterpolatedTemplateCodeFixProvider), statement, expected);
+
+    [Theory]
+    [InlineData("""mel.LogError("a {Ex}", {|AASL0005:ex.GetBaseException()|});""",
+        """mel.LogError(ex.GetBaseException(), "a");""")]
+    [InlineData("""mel.LogError("a {user-id} {Ex}", id, {|AASL0005:ex|});""",
+        """mel.LogError(ex, "a {user-id}", id);""")]
+    [InlineData("""Log.Error("{Not A Hole} {Ex}", {|AASL0005:ex|});""", """Log.Error(ex, "{Not A Hole}");""")]
+    [InlineData("""Log.Error("Error={Ex} Id={Id}", {|AASL0005:ex|}, id);""",
+        """Log.Error(ex, "Error= Id={Id}", id);""")]
+    [InlineData("Log.Error(\"\"\"\n    {Ex}\n    Line 2\n    \"\"\", {|AASL0005:ex|});",
+        "Log.Error(ex, \"\"\"\n    \n    Line 2\n    \"\"\");")]
+    [InlineData("Log.Error($$\"\"\"{Ex}\"\"\", {|AASL0005:ex|});", "Log.Error(ex, \"\");")]
+    [InlineData("Log.Error(\"\"\"Failed \"x\" {Ex}\"\"\", {|AASL0005:ex|});",
+        "Log.Error(ex, \"\"\"Failed \"x\" \"\"\");")]
+    [InlineData("""Log.Error("{A} {Ex}", id, {|AASL0005:Make()|});""", """Log.Error(Make(), "{A}", id);""")]
+    [InlineData("""Log.Error("{A} {Ex}", Next(), {|AASL0005:Make()|});""", null)]
+    [InlineData("""mel.LogError("{A} {Ex}", names, {|AASL0005:ex|});""", null)]
+    [InlineData("""nlog.Error("{A} {Ex}", names, {|AASL0005:ex|});""", null)]
+    [InlineData("""mel.LogError("{Id, 5} {Ex}", id, {|AASL0005:ex|});""",
+        """mel.LogError(ex, "{Id, 5}", id);""")]
+    [InlineData("""mel.LogError("{{Hi}} {Ex}", {|AASL0005:ex|});""", null)]
+    [InlineData("""mel.LogError("{{Hi}}", {|AASL0005:ex|});""", null)]
+    [InlineData("""mel.ZLogError("{{x}} {0}", {|AASL0005:ex|});""", null)]
+    [InlineData("""nlog.Error("{Ex} {0} {Name}", {|AASL0005:ex|}, id, name);""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", (error = ex).Message, {|AASL0005:error|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", TryRead(out error), {|AASL0005:error|});""", null)]
+    [InlineData("""mel.LogError("{Elapsed (ms)} {Ex} {Name}", id, {|AASL0005:ex|}, name);""", null)]
+    [InlineData("""mel.LogError($"{id} {{Ex}} {{Name}}", {|AASL0005:ex|}, name);""", null)]
+    [InlineData("""mel.LogError($"Failed {id}", {|AASL0005:ex|});""", """mel.LogError(ex, $"Failed {id}");""")]
+    [InlineData("""Log.Error("Failed {event.2fa}: {Ex}", {|AASL0005:ex|});""",
+        """Log.Error(ex, "Failed {event.2fa}:");""")]
+    [InlineData("""Log.Error("a {Ex}", propertyValue: /* why */ {|AASL0005:ex|});""",
+        """Log.Error(/* why */ ex, "a");""")]
+    [InlineData("""Log.Error("{Not A Hole} {1} {0}", id, {|AASL0005:ex|});""", null)]
+    [InlineData("""Log.Error("{Not A Hole} {Ex} {1}", {|AASL0005:ex|}, id);""", null)]
+    [InlineData("""Log.Error("{9Id} {Ex}", {|AASL0005:ex|});""", """Log.Error(ex, "{9Id}");""")]
+    [InlineData("""Log.Error("\x1{Ex}a", {|AASL0005:ex|});""", null)]
+    [InlineData("Log.Error(\"\"\"a\"\"{Ex}\"b\"\"\", {|AASL0005:ex|});", null)]
+    [InlineData("Log.Error($$\"\"\"a\"\"{Ex}\"b\"\"\", {|AASL0005:ex|});", null)]
+    [InlineData("Log.Error(\"\"\"\n    \"\"{Ex}\"\n    \"\"\", {|AASL0005:ex|});", null)]
+    [InlineData("Log.Error(\"{A} {Ex}\",\n#if !DEBUG\n    id,\n#endif\n    {|AASL0005:ex|});", null)]
+    public Task Move_exception(string statement, string? expected) =>
+        VerifyAsync("AASL0005", typeof(MoveExceptionArgumentCodeFixProvider), statement, expected);
+
+    [Theory]
+    [InlineData("Log.Information(\"\"\"{|AASL0011:.|}\"\"\");", "Log.Information(\"\");")]
+    [InlineData("Log.Information($\"\"\"{|AASL0011:.|}\"\"\");", "Log.Information(\"\");")]
+    [InlineData("Log.Information(\"\"\"Rejected \"x\"{|AASL0011:.|}\"\"\");", null)]
+    public Task Remove_period(string statement, string? expected) =>
+        VerifyAsync("AASL0011", typeof(RemoveTrailingPeriodCodeFixProvider), statement, expected);
+
+    [Theory]
+    [InlineData("""Log.Information("{|AASL0009:{userId}|} {user_id}", 1, 2);""")]
+    [InlineData("""Log.Information("{|AASL0009:{userId}|} {UserId}", 1, 2);""")]
+    [InlineData("""Log.Information("{|AASL0009:{user" + /* keep */ @"_id}|}\n", 1);""")]
+    public Task Rename_is_withheld_when_it_would_lose_data(string statement) =>
+        VerifyAsync("AASL0009", typeof(RenameTemplatePropertyCodeFixProvider), statement, expected: null);
+
+    [Fact]
+    public Task Duplicate_text_holes_have_no_rename() => VerifyAsync(
+        "AASL0006",
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        """Log.Information("{|AASL0006:{9Id}|} {9Id} {Name}", id);""",
+        expected: null);
+
+    [Fact]
+    public Task Duplicate_rename_avoids_names_of_later_holes() => AnalyzerTestHost.VerifyFixAsync(
+        Wrap("""Log.Information("{X} {|AASL0006:{X}|} {X2}", 1, 2, 3);"""),
+        Wrap("""Log.Information("{X} {X3} {X2}", 1, 2, 3);"""),
+        "AASL0006",
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        remainingCount: 0);
+
+    [Fact]
+    public Task Duplicate_rename_avoids_names_of_other_duplicates() => AnalyzerTestHost.VerifyFixAsync(
+        Wrap("""Log.Information("{|AASL0006:{X}|} {X} {Id} {Id}", id, 1, 2, 3);"""),
+        Wrap("""Log.Information("{Id2} {X} {Id} {Id}", id, 1, 2, 3);"""),
+        "AASL0006",
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        remainingCount: 2);
+
+    // NLog formats by index while the first hole is positional, so a partial rename breaks the output.
+    [Fact]
+    public Task Nlog_positional_rename_covers_the_whole_template() => AnalyzerTestHost.VerifyFixAsync(
+        Wrap("""nlog.Info("{|AASL0008:{0, 5}|} {1}", id, name);"""),
+        Wrap("""nlog.Info("{Id, 5} {Name}", id, name);"""),
+        "AASL0008",
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        remainingCount: 0);
+
+    [Fact]
+    public Task Nlog_positional_rename_needs_every_name() => VerifyAsync(
+        "AASL0008",
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        """nlog.Info("{|AASL0008:{0}|} {1}", id, 5);""",
+        expected: null);
+
+    [Fact]
+    public Task Context_property_rename_keeps_comments() => VerifyAsync(
+        "AASL0010",
+        typeof(RenameContextPropertyCodeFixProvider),
+        """LogContext.PushProperty({|AASL0010:"user_id"|} /* dashboards */, id);""",
+        """LogContext.PushProperty("UserId" /* dashboards */, id);""");
+
+    [Theory]
+    [InlineData("{|AASL0009:{user_id}|}", "int user_id", null)]
+    [InlineData("{|AASL0009:{userId}|}", "int userId", SnakeCase)]
+    public Task LoggerMessage_rename_must_match_a_parameter(string hole, string parameter, string? editorConfig) =>
+        AnalyzerTestHost.VerifyNoFixAsync(
+            LoggerMessage($"\"{hole}\"", parameter),
+            "AASL0009",
+            typeof(RenameTemplatePropertyCodeFixProvider),
+            editorConfig);
+
+    [Fact]
+    public Task LoggerMessage_positional_rename_must_match_a_parameter() =>
+        AnalyzerTestHost.VerifyNoFixAsync(
+            LoggerMessage("\"{|AASL0008:{0}|}\"", "int userId"),
+            "AASL0008",
+            typeof(RenameTemplatePropertyCodeFixProvider),
+            SnakeCase);
+
+    [Fact]
+    public Task LoggerMessage_rename_can_repair_a_mismatched_hole() =>
+        AnalyzerTestHost.VerifyFixAsync(
+            LoggerMessage("\"{|AASL0009:{user_id}|}\"", "int userId"),
+            LoggerMessage("\"{UserId}\"", "int userId"),
+            "AASL0009",
+            typeof(RenameTemplatePropertyCodeFixProvider));
+
+    [Fact]
+    public Task LoggerMessage_rename_edits_the_right_part_of_a_concatenated_constant() =>
+        AnalyzerTestHost.VerifyFixAsync(
+            LoggerMessage("Message", "int orderId", "\"Hello there \" + \"and {|AASL0009:{orderId}|} padding\""),
+            LoggerMessage("Message", "int orderId", "\"Hello there \" + \"and {OrderId} padding\""),
+            "AASL0009",
+            typeof(RenameTemplatePropertyCodeFixProvider));
+
+    private static string LoggerMessage(string message, string parameter, string constant = "\"\"") =>
+        $$"""
+          using Microsoft.Extensions.Logging;
+          partial class Messages
+          {
+              private const string Message = {{constant}};
+              [LoggerMessage(1, LogLevel.Information, {{message}})]
+              static partial void Write(ILogger logger, {{parameter}});
+          }
+          """;
+
+    [Fact]
+    public Task Category_fix_leaves_constructors_with_their_own_logger_alone()
+    {
+        const string rest = " public C(ILogger<C> log, ILogger<Other> other) { } }";
+        const string usings = "using Microsoft.Extensions.Logging; class Other { } class C {";
+        return AnalyzerTestHost.VerifyFixAsync(
+            usings + " public C({|AASL0004:ILogger<Other>|} log) { }" + rest,
+            usings + " public C(ILogger<C> log) { }" + rest,
+            "AASL0004",
+            typeof(ReplaceContextualLoggerTypeCodeFixProvider));
+    }
+
+    [Theory]
+    [InlineData("static class S { static Serilog.ILogger L = {|AASL0004:Log.ForContext<Other>()|}; }")]
+    [InlineData("ref struct S({|AASL0004:ILogger<Other>|} log) { }")]
+    [InlineData("class S({|AASL0004:ILogger<Other>|} log) { Other Create() => new(log); }")]
+    [InlineData("""
+                class S
+                {
+                    ILogger<Other> _log = new LoggerFactory().CreateLogger<Other>();
+                    public S({|AASL0004:ILogger<Other>|} log) => _log = log;
+                }
+                """)]
+    public Task Category_fix_is_withheld_when_it_would_not_compile(string type) =>
+        AnalyzerTestHost.VerifyNoFixAsync(
+            $$"""
+              using Microsoft.Extensions.Logging;
+              using Serilog;
+              class Other { public Other(ILogger<Other> log) { } }
+              class LoggerFactory { public ILogger<T> CreateLogger<T>() => null!; }
+              {{type}}
+              """,
+            "AASL0004",
+            typeof(ReplaceContextualLoggerTypeCodeFixProvider));
+}

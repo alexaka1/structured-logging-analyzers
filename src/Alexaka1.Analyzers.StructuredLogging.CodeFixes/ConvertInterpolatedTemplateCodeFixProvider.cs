@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 using Microsoft.CodeAnalysis;
@@ -9,6 +10,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Alexaka1.Analyzers.StructuredLogging.Classification;
 using Alexaka1.Analyzers.StructuredLogging.Configuration;
 using Alexaka1.Analyzers.StructuredLogging.Mapping;
+using Alexaka1.Analyzers.StructuredLogging.Recognition;
 
 namespace Alexaka1.Analyzers.StructuredLogging.CodeFixes;
 
@@ -42,8 +44,7 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
         foreach (var diagnostic in context.Diagnostics)
         {
             var node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
-            var interpolated = node as InterpolatedStringExpressionSyntax ??
-                               node.FirstAncestorOrSelf<InterpolatedStringExpressionSyntax>();
+            var interpolated = node as InterpolatedStringExpressionSyntax;
             if (interpolated is null || !HasInterpolation(interpolated))
             {
                 continue;
@@ -100,8 +101,7 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
         }
 
         var node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
-        var interpolated = node as InterpolatedStringExpressionSyntax ??
-                           node.FirstAncestorOrSelf<InterpolatedStringExpressionSyntax>();
+        var interpolated = node as InterpolatedStringExpressionSyntax;
         var argument = interpolated?.FirstAncestorOrSelf<ArgumentSyntax>();
         var invocation = argument?.FirstAncestorOrSelf<InvocationExpressionSyntax>();
         if (interpolated is null || argument is null || invocation is null)
@@ -150,26 +150,88 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
             .WithTriviaFrom(interpolated);
         var newTemplateArgument = argument.WithExpression(literal);
 
-        var newArguments = invocation.ArgumentList.Arguments.ToList();
-        var templateIndex = newArguments.IndexOf(argument);
+        var method = LoggingInvocationClassifier.ResolveMethod(model, invocation, cancellationToken);
+        var classifier = new LoggingInvocationClassifier(KnownSymbols.Resolve(model.Compilation, cancellationToken));
+        if (method is null ||
+            // ZLogger 1.x throws on named holes.
+            classifier.IsZLogger(method) ||
+            // `$"{{Name}} {id}", name` has a real {Name} hole at runtime that already owns the argument.
+            (HasLiteralBrace(interpolated) &&
+             HasTemplateValues(model, invocation, method, argument, cancellationToken)))
+        {
+            return null;
+        }
+
+        var arguments = invocation.ArgumentList.Arguments;
+        var templateIndex = arguments.IndexOf(argument);
         if (templateIndex < 0)
         {
             return null;
         }
 
-        newArguments[templateIndex] = newTemplateArgument;
-        for (var i = 0; i < valueExpressions.Count; i++)
+        var updatedInvocation = invocation.WithArgumentList(invocation.ArgumentList.WithArguments(
+            arguments
+                .Replace(argument, newTemplateArgument)
+                .InsertRange(templateIndex + 1, valueExpressions.Select(SyntaxFactory.Argument))));
+        if (RewrittenInvocation.Bind(model, invocation, updatedInvocation, cancellationToken) is not { } bound ||
+            bound.ReplacesParamsArray(cancellationToken))
         {
-            newArguments.Insert(templateIndex + 1 + i, SyntaxFactory.Argument(valueExpressions[i]));
+            return null;
         }
 
-        var updatedInvocation = invocation.WithArgumentList(
-            invocation.ArgumentList.WithArguments(SyntaxFactory.SeparatedList(newArguments)));
-        cancellationToken.ThrowIfCancellationRequested();
-        return model.GetSpeculativeSymbolInfo(
-            invocation.SpanStart, updatedInvocation, SpeculativeBindingOption.BindAsExpression).Symbol is IMethodSymbol
-            ? updatedInvocation
-            : null;
+        // The rewritten call can select an unrelated overload that does not take a template.
+        var boundClassifier = new LoggingInvocationClassifier(
+            KnownSymbols.Resolve(bound.Model.Compilation, cancellationToken));
+        if (boundClassifier.GetTemplateParameterName(bound.Method) is not { } templateParameter ||
+            TemplateArgumentResolver.FindTemplate(
+                    bound.Model, bound.Syntax, bound.Method, templateParameter, cancellationToken)
+                ?.Expression is not LiteralExpressionSyntax { Token.ValueText: var boundTemplate } ||
+            boundTemplate != template)
+        {
+            return null;
+        }
+
+        return updatedInvocation;
+    }
+
+    private static bool HasOuterComment(InterpolationSyntax interpolation)
+    {
+        foreach (var trivia in interpolation.DescendantTrivia())
+        {
+            if ((trivia.IsKind(SyntaxKind.MultiLineCommentTrivia) ||
+                 trivia.IsKind(SyntaxKind.SingleLineCommentTrivia)) &&
+                !interpolation.Expression.Span.Contains(trivia.Span))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasLiteralBrace(InterpolatedStringExpressionSyntax interpolated)
+    {
+        foreach (var content in interpolated.Contents)
+        {
+            if (content is InterpolatedStringTextSyntax text && text.TextToken.ValueText.IndexOf('{') >= 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasTemplateValues(
+        SemanticModel model,
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        ArgumentSyntax template,
+        CancellationToken cancellationToken)
+    {
+        var arguments = TemplateArgumentResolver.MapArguments(model, invocation, method, cancellationToken);
+        var templateOrdinal = arguments.Find(argument => argument.Argument == template).Ordinal;
+        return arguments.Exists(argument => argument.Ordinal > templateOrdinal);
     }
 
     private static bool HasInterpolation(InterpolatedStringExpressionSyntax interpolated)
@@ -216,7 +278,12 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
                     break;
                 case InterpolationSyntax interpolation:
                     var type = model.GetTypeInfo(interpolation.Expression, cancellationToken).Type;
-                    if (type is { IsRefLikeType: true } ||
+                    var alignment = interpolation.AlignmentClause is { } clause
+                        ? model.GetConstantValue(clause.Value, cancellationToken).Value as int?
+                        : null;
+                    if (HasOuterComment(interpolation) ||
+                        (interpolation.AlignmentClause is not null && alignment is null) ||
+                        type is { IsRefLikeType: true } ||
                         type?.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
                     {
                         return false;
@@ -236,7 +303,7 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
                     if (interpolation.AlignmentClause != null)
                     {
                         builder.Append(',');
-                        builder.Append(interpolation.AlignmentClause.Value.ToString().Trim());
+                        builder.Append(alignment!.Value.ToString(CultureInfo.InvariantCulture));
                     }
 
                     if (interpolation.FormatClause != null)

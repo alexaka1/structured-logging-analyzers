@@ -24,10 +24,21 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
             return;
         }
 
+        int? errorCount = null;
         foreach (var diagnostic in context.Diagnostics)
         {
             if (!TryGetReplacement(root, model, diagnostic.Location.SourceSpan, context.CancellationToken, out _,
                     out var containingName))
+            {
+                continue;
+            }
+
+            // Other uses of the logger, such as passing it on or a field in another part, can need the old type.
+            var updated = await ApplyAsync(context.Document, diagnostic, context.CancellationToken)
+                .ConfigureAwait(false);
+            var updatedModel = await updated.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
+            errorCount ??= CountErrors(model, context.CancellationToken);
+            if (updatedModel is null || CountErrors(updatedModel, context.CancellationToken) > errorCount)
             {
                 continue;
             }
@@ -39,6 +50,20 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
                     nameof(ReplaceContextualLoggerTypeCodeFixProvider)),
                 diagnostic);
         }
+    }
+
+    private static int CountErrors(SemanticModel model, CancellationToken cancellationToken)
+    {
+        var count = 0;
+        foreach (var diagnostic in model.GetDiagnostics(cancellationToken: cancellationToken))
+        {
+            if (diagnostic.Severity == DiagnosticSeverity.Error)
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     private static async Task<Document> ApplyAsync(
@@ -120,7 +145,7 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        foreach (var typeSyntax in LoggerCategoryTypes(containingType))
+        foreach (var typeSyntax in LoggerCategoryTypes(containingType, HasOwnLogger))
         {
             if (!TryGetLoggerCategory(model, typeSyntax, cancellationToken, out var category) ||
                 !SymbolEqualityComparer.Default.Equals(category, wrongCategory))
@@ -138,11 +163,19 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
         }
 
         return replacements.Count > 0;
+
+        // Next to the type's own logger, other loggers are there to be passed on and stay as they are.
+        bool HasOwnLogger(ParameterListSyntax parameters) => parameters.Parameters.Any(parameter =>
+            parameter.Type is not null &&
+            TryGetLoggerCategory(model, parameter.Type, cancellationToken, out var own) &&
+            SymbolEqualityComparer.Default.Equals(own, containingNamed));
     }
 
-    private static IEnumerable<TypeSyntax> LoggerCategoryTypes(TypeDeclarationSyntax containingType)
+    private static IEnumerable<TypeSyntax> LoggerCategoryTypes(
+        TypeDeclarationSyntax containingType,
+        Func<ParameterListSyntax, bool> hasOwnLogger)
     {
-        if (containingType.ParameterList is not null)
+        if (containingType.ParameterList is not null && !hasOwnLogger(containingType.ParameterList))
         {
             foreach (var parameter in containingType.ParameterList.Parameters)
             {
@@ -162,7 +195,7 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
 
             switch (member)
             {
-                case ConstructorDeclarationSyntax constructor:
+                case ConstructorDeclarationSyntax constructor when !hasOwnLogger(constructor.ParameterList):
                     foreach (var parameter in constructor.ParameterList.Parameters)
                     {
                         if (parameter.Type is not null)

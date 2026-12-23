@@ -1,4 +1,5 @@
 using Alexaka1.Analyzers.StructuredLogging.Tests.Infrastructure;
+using Alexaka1.Analyzers.StructuredLogging.Parsing;
 using Alexaka1.Analyzers.StructuredLogging.Recognition;
 
 using Microsoft.CodeAnalysis;
@@ -221,7 +222,8 @@ public sealed class ComplexObjectAnalyzerTests
 
         var arguments = TemplateArgumentResolver.MapArguments(model, invocation, method, cancellationToken);
         var template = arguments.Single(a => a.Argument == invocation.ArgumentList.Arguments[0]);
-        var mapped = PropertyArgumentMapper.ArgumentsForNamedHoles(arguments, template, 1)[0];
+        var mapped = PropertyArgumentMapper.ArgumentsForNamedHoles(
+            arguments, template, MessageTemplateParser.Parse("{Numbers}", TemplateDialect.Serilog).Properties)[0];
 
         Assert.Equal("new[] { 1, 2 }", mapped?.ToString());
     }
@@ -302,7 +304,8 @@ public sealed class ComplexObjectAnalyzerTests
         var arguments = TemplateArgumentResolver.MapArguments(model, invocation, method, cancellationToken);
         var template = arguments.Single(a => a.Argument == invocation.ArgumentList.Arguments[0]);
 
-        var mapped = PropertyArgumentMapper.ArgumentsForNamedHoles(arguments, template, 2);
+        var mapped = PropertyArgumentMapper.ArgumentsForNamedHoles(
+            arguments, template, MessageTemplateParser.Parse("{First} {Second}", TemplateDialect.Serilog).Properties);
         Assert.Equal("first", mapped[0]?.ToString());
         Assert.Equal("second", mapped[1]?.ToString());
     }

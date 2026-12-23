@@ -1,5 +1,7 @@
 using System.Text;
 
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Alexaka1.Analyzers.StructuredLogging.Classification;
@@ -130,7 +132,25 @@ internal static class ExpressionPropertyName
                     break;
                 }
 
-                CollectNameParts(invocation.Expression, parts);
+                switch (invocation.Expression)
+                {
+                    // `string.Join(...)` names an operation, not a value.
+                    case MemberAccessExpressionSyntax { Expression: PredefinedTypeSyntax }:
+                        break;
+                    case MemberAccessExpressionSyntax member when IsConversionCall(member.Name):
+                        CollectNameParts(member.Expression, parts);
+                        break;
+                    case MemberBindingExpressionSyntax binding when IsConversionCall(binding.Name):
+                        break;
+                    default:
+                        CollectNameParts(invocation.Expression, parts);
+                        break;
+                }
+
+                break;
+            case PostfixUnaryExpressionSyntax postfix
+                when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                CollectNameParts(postfix.Operand, parts);
                 break;
             case ElementAccessExpressionSyntax element:
                 CollectNameParts(element.Expression, parts);
@@ -164,6 +184,9 @@ internal static class ExpressionPropertyName
                 break;
         }
     }
+
+    private static bool IsConversionCall(SimpleNameSyntax name) =>
+        name.Identifier.ValueText is "ToString" or "ToList" or "ToArray";
 
     private static void AddTypeName(TypeSyntax type, List<string> parts)
     {

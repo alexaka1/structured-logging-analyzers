@@ -1,3 +1,5 @@
+using Alexaka1.Analyzers.StructuredLogging.Classification;
+
 namespace Alexaka1.Analyzers.StructuredLogging.Parsing;
 
 /// <summary>
@@ -6,7 +8,7 @@ namespace Alexaka1.Analyzers.StructuredLogging.Parsing;
 /// </summary>
 internal static class MessageTemplateParser
 {
-    public static ParsedTemplate Parse(string template)
+    public static ParsedTemplate Parse(string template, TemplateDialect dialect)
     {
         if (template is null)
         {
@@ -19,6 +21,7 @@ internal static class MessageTemplateParser
         }
 
         var hasFirst = false;
+        var hasUnrecognizedHole = false;
         PropertyHole firstHole = default;
         List<PropertyHole>? holes = null;
         var index = 0;
@@ -30,7 +33,7 @@ internal static class MessageTemplateParser
                 break;
             }
 
-            if (TryReadHole(template, open, out var hole, out var consumedThrough))
+            if (TryReadHole(template, open, dialect, out var hole, out var consumedThrough))
             {
                 if (!hasFirst)
                 {
@@ -46,32 +49,36 @@ internal static class MessageTemplateParser
 
                     holes.Add(hole);
                 }
-
-                index = consumedThrough;
-                continue;
+            }
+            else
+            {
+                hasUnrecognizedHole |= template[consumedThrough - 1] == '}';
             }
 
-            // A failed hole may still contain a later `{`; resume there instead of
-            // treating the rest of the failed span as text. `{Value:{Good}}` stays
-            // one hole because that outer parse succeeds.
-            var nested = FindUnescapedOpenBrace(template, open + 1);
-            index = nested >= 0 && nested < consumedThrough ? nested : consumedThrough;
+            // Logging libraries emit a malformed hole as text through its closing brace,
+            // so a `{` inside it does not start another hole.
+            index = consumedThrough;
         }
 
         if (!hasFirst)
         {
-            return ParsedTemplate.Empty;
+            return hasUnrecognizedHole
+                ? new ParsedTemplate([], namedProperties: null, positionalProperties: null, isMixed: false,
+                    hasUnrecognizedHole: true)
+                : ParsedTemplate.Empty;
         }
 
         if (holes is null)
         {
             var single = new[] { firstHole };
             return firstHole.IsPositional
-                ? new ParsedTemplate(single, namedProperties: null, positionalProperties: single, isMixed: false)
-                : new ParsedTemplate(single, namedProperties: single, positionalProperties: null, isMixed: false);
+                ? new ParsedTemplate(single, namedProperties: null, positionalProperties: single, isMixed: false,
+                    hasUnrecognizedHole)
+                : new ParsedTemplate(single, namedProperties: single, positionalProperties: null, isMixed: false,
+                    hasUnrecognizedHole);
         }
 
-        return Classify(holes);
+        return Classify(holes, hasUnrecognizedHole);
     }
 
     private static int FindUnescapedOpenBrace(string template, int start)
@@ -103,7 +110,12 @@ internal static class MessageTemplateParser
         return -1;
     }
 
-    private static bool TryReadHole(string template, int open, out PropertyHole hole, out int next)
+    private static bool TryReadHole(
+        string template,
+        int open,
+        TemplateDialect dialect,
+        out PropertyHole hole,
+        out int next)
     {
         hole = default;
         var scan = template.IndexOf('}', open + 1);
@@ -148,16 +160,37 @@ internal static class MessageTemplateParser
         }
 
         var allAsciiDigits = true;
+        var hasWhitespace = false;
         for (var i = nameStart; i < nameEnd; i++)
         {
             var ch = template[i];
             if (ch < '0' || ch > '9')
             {
                 allAsciiDigits = false;
-                if (!IsNameChar(ch))
+                hasWhitespace |= ch == ' ';
+                if (!IsNameChar(ch, dialect))
                 {
                     return false;
                 }
+            }
+        }
+
+        if (dialect == TemplateDialect.MicrosoftOrNLog && alignmentLength > 0)
+        {
+            while (alignmentLength > 0 && template[alignmentStart] == ' ')
+            {
+                alignmentStart++;
+                alignmentLength--;
+            }
+
+            while (alignmentLength > 0 && template[alignmentStart + alignmentLength - 1] == ' ')
+            {
+                alignmentLength--;
+            }
+
+            if (alignmentLength == 0)
+            {
+                return false;
             }
         }
 
@@ -196,7 +229,9 @@ internal static class MessageTemplateParser
             destructuring,
             format,
             alignment,
-            positional);
+            positional,
+            bindsArgument: dialect != TemplateDialect.Serilog ||
+                           (!hasWhitespace && (allAsciiDigits || PropertyNaming.EveryPartIsName(name))));
         return true;
     }
 
@@ -287,16 +322,18 @@ internal static class MessageTemplateParser
         }
     }
 
-    private static bool IsNameChar(char c)
+    private static bool IsNameChar(char c, TemplateDialect dialect)
     {
-        return char.IsLetterOrDigit(c) || c == '_' || c == '.' || c == ' ';
+        return char.IsLetterOrDigit(c) || c == '_' || c == '.' || c == ' ' ||
+               (c == '-' && dialect == TemplateDialect.MicrosoftOrNLog);
     }
 
-    private static ParsedTemplate Classify(List<PropertyHole> holes)
+    private static ParsedTemplate Classify(List<PropertyHole> holes, bool hasUnrecognizedHole)
     {
         var properties = holes.ToArray();
         var allPositional = true;
         var anyPositional = false;
+        var anyBoundName = false;
         for (var i = 0; i < properties.Length; i++)
         {
             if (properties[i].IsPositional)
@@ -306,19 +343,30 @@ internal static class MessageTemplateParser
             else
             {
                 allPositional = false;
+                anyBoundName |= properties[i].BindsArgument;
             }
         }
 
         if (allPositional)
         {
             return new ParsedTemplate(properties, namedProperties: null, positionalProperties: properties,
-                isMixed: false);
+                isMixed: false, hasUnrecognizedHole);
+        }
+
+        if (anyPositional && !anyBoundName)
+        {
+            // The names are only text to the logging library, so the template is still positional.
+            return new ParsedTemplate(
+                properties,
+                namedProperties: Array.FindAll(properties, hole => !hole.IsPositional),
+                positionalProperties: Array.FindAll(properties, hole => hole.IsPositional),
+                isMixed: false, hasUnrecognizedHole);
         }
 
         return new ParsedTemplate(
             properties,
             namedProperties: properties,
             positionalProperties: null,
-            isMixed: anyPositional);
+            isMixed: anyPositional, hasUnrecognizedHole);
     }
 }

@@ -55,7 +55,7 @@ public sealed class RenameContextPropertyCodeFixProvider : CodeFixProvider
             return Task.FromResult(document);
         }
 
-        var replacement = literal.WithToken(SyntaxFactory.Literal(suggested));
+        var replacement = literal.WithToken(SyntaxFactory.Literal(suggested).WithTriviaFrom(literal.Token));
         var updated = root.ReplaceNode(literal, replacement);
         return Task.FromResult(document.WithSyntaxRoot(updated));
     }

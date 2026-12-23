@@ -16,6 +16,11 @@ public sealed class PropertyNamingTests
     [InlineData("User2Id", "User2Id")]
     [InlineData("Http2Client", "Http2Client")]
     [InlineData("iOSVersion", "IOsVersion")]
+    [InlineData("point_x_y", "PointXy")]
+    [InlineData("URLs", "Urls")]
+    [InlineData("UserIDs", "UserIds")]
+    [InlineData("ClassAIsValid", "ClassAIsValid")]
+    [InlineData("_2fa", "_2fa")]
     public void PascalCase(string input, string expected)
     {
         Assert.Equal(expected, PropertyNaming.Suggest(input, PropertyNamingStyle.PascalCase));
@@ -50,6 +55,7 @@ public sealed class PropertyNamingTests
     [InlineData("http.response.status_code", "http.response.status.code")]
     [InlineData("Utf8Bytes", "utf8.bytes")]
     [InlineData("User2Id", "user2.id")]
+    [InlineData("Http_2xx", "Http_2xx")]
     [InlineData("Http2Client", "http2.client")]
     public void Elastic(string input, string expected)
     {
@@ -73,6 +79,8 @@ public sealed class PropertyNamingTests
     [InlineData("caf\u00e9", "caf")]
     [InlineData("MyCaf\u00e9", "my_caf")]
     [InlineData("1name", "1name")]
+    [InlineData("1Foo", "1Foo")]
+    [InlineData("_1Foo", "_1Foo")]
     [InlineData("Utf8Bytes", "utf8_bytes")]
     [InlineData("User2Id", "user2_id")]
     [InlineData("Http2Client", "http2_client")]

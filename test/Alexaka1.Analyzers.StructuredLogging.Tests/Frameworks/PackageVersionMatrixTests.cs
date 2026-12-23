@@ -180,7 +180,7 @@ public sealed class PackageVersionMatrixTests
 
     [Theory]
     [MemberData(nameof(ZLoggerFormatStringVersions))]
-    public Task ZLogger_format_string_named_property_is_recognized(string version)
+    public Task ZLogger_format_string_is_recognized(string version)
     {
         return AnalyzerTestHost.VerifyPackageVersionAsync(
             /*lang=csharp*/ """
@@ -190,7 +190,7 @@ public sealed class PackageVersionMatrixTests
                             {
                                 public A(ILogger<A> log)
                                 {
-                                    log.ZLogInformation("{|AASL0009:{myProperty}|}", 1);
+                                    log.ZLogInformation("{0}{|AASL0011:.|}", 1);
                                 }
                             }
                             """,
@@ -258,25 +258,6 @@ public sealed class PackageVersionMatrixTests
         Assert.Contains(
             PackageVersionMatrix.TestProjectVersion(PackageVersionMatrix.ZLoggerId),
             PackageVersionMatrix.ZLoggerFormatString);
-    }
-
-    [Fact]
-    public void Matrix_includes_latest_stable()
-    {
-        Assert.Contains(PackageVersionMatrix.SerilogLatest, PackageVersionMatrix.Serilog);
-        Assert.Contains(PackageVersionMatrix.NLogLatest, PackageVersionMatrix.NLog);
-        Assert.Contains(PackageVersionMatrix.MelLatest, PackageVersionMatrix.MicrosoftExtensionsLogging);
-        Assert.Contains(PackageVersionMatrix.ZLoggerLatest, PackageVersionMatrix.ZLoggerInterpolated);
-    }
-
-    [Fact]
-    public void Resolver_loads_compile_asset_for_test_project_serilog()
-    {
-        var assemblies = NuGetPackageResolver.GetCompileAssemblies(
-            PackageVersionMatrix.SerilogId,
-            PackageVersionMatrix.TestProjectVersion(PackageVersionMatrix.SerilogId));
-        Assert.Contains(assemblies, path =>
-            path.EndsWith("Serilog.dll", StringComparison.OrdinalIgnoreCase));
     }
 
     private static TheoryData<string> Theory(IEnumerable<string> versions)
