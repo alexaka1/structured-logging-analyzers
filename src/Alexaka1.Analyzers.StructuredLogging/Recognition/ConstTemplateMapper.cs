@@ -462,7 +462,8 @@ internal static class ConstTemplateMapper
                 ? callerModel
                 : semanticModels.GetOrAdd(tree, t => callerModel.Compilation.GetSemanticModel(t));
             var symbol = model.GetSymbolInfo(identifier, cancellationToken).Symbol;
-            if (!SymbolEqualityComparer.Default.Equals(symbol, constSymbol))
+            // `Messages<int>.Message` is a constructed symbol of the same constant.
+            if (!SymbolEqualityComparer.Default.Equals(symbol?.OriginalDefinition, constSymbol))
             {
                 continue;
             }

@@ -437,6 +437,21 @@ public sealed class LoggerMessageAnalyzerTests
                                                              """);
     }
 
+    // The generator already reports the first exception's hole as SYSLIB1013.
+    [Fact]
+    public Task Generic_exception_is_special()
+    {
+        return AnalyzerTestHost.VerifyAsync( /*lang=csharp*/ """
+                                                             using System;
+                                                             using Microsoft.Extensions.Logging;
+                                                             public static partial class Log
+                                                             {
+                                                                 [LoggerMessage(EventId = 1, Level = LogLevel.Error, Message = "Failed {ex} {|AASL0009:{ex2}|}")]
+                                                                 public static partial void Failed<T>(ILogger logger, T ex, T ex2) where T : Exception;
+                                                             }
+                                                             """);
+    }
+
     [Fact]
     public Task Invalid_non_partial_method_does_not_emit_exception_or_constant_rules()
     {

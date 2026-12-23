@@ -351,6 +351,13 @@ public sealed class UnsafeRewriteTests
             typeof(RenameTemplatePropertyCodeFixProvider),
             editorConfig);
 
+    [Fact]
+    public Task Unfinished_member_access_does_not_name_a_property() => VerifyAsync(
+        "AASL0008",
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        """mel.LogInformation("{|AASL0008:{0}|}", id.);""",
+        expected: null);
+
     // The options argument is not a value for the hole.
     [Fact]
     public Task Define_options_do_not_name_a_property() => VerifyAsync(
@@ -363,12 +370,15 @@ public sealed class UnsafeRewriteTests
     [Theory]
     [InlineData("string M() { var Message = \"\"; return Message; }", true)]
     [InlineData("string M() => Message;", false)]
+    [InlineData("string M() => Messages<int>.Message;", false)]
+    [InlineData("string M() { var Message = \"\"; return Message + Messages<T>.Message; }", false)]
+    [InlineData("string M() { var Message = \"\"; return Message + Message; }", true)]
     public Task Constant_is_rewritten_only_when_nothing_else_uses_it(string otherMember, bool isExclusive)
     {
         string Source(string hole) =>
             $$"""
               using Microsoft.Extensions.Logging;
-              partial class Messages
+              partial class Messages<T>
               {
                   private const string Message = "{{hole}}";
                   [LoggerMessage(1, LogLevel.Information, Message)]

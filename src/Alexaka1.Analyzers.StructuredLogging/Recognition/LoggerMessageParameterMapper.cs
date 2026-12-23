@@ -146,14 +146,30 @@ internal static class LoggerMessageParameterMapper
 
     public static bool IsException(ITypeSymbol type, KnownSymbols known)
     {
-        if (known.Exception is null || type.TypeKind != TypeKind.Class || type.SpecialType != SpecialType.None)
+        return known.Exception is not null && IsOrDerivedFrom(type, known.Exception, depth: 0);
+    }
+
+    private static bool IsOrDerivedFrom(ITypeSymbol type, INamedTypeSymbol baseType, int depth)
+    {
+        if (depth >= 16)
         {
             return false;
         }
 
-        for (var current = type; current is not null; current = current.BaseType)
+        if (type is ITypeParameterSymbol typeParameter)
         {
-            if (SymbolEqualityComparer.Default.Equals(current, known.Exception))
+            foreach (var constraint in typeParameter.ConstraintTypes)
+            {
+                if (IsOrDerivedFrom(constraint, baseType, depth + 1))
+                {
+                    return true;
+                }
+            }
+        }
+
+        for (var current = type; current != null; current = current.BaseType)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current, baseType))
             {
                 return true;
             }

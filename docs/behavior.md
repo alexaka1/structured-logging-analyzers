@@ -354,13 +354,14 @@ methods, and `LoggerMessage.Define` / `DefineScope`. When multiple referenced
 assemblies define `ILogger` or `LoggerMessageAttribute` (for example when
 disambiguated via an `extern alias`), `[LoggerMessage]` methods still receive
 diagnostics such as `AASL0009` and `AASL0011`.
-Generic methods still receive style diagnostics; the Microsoft generator
-currently reports [SYSLIB1011](https://learn.microsoft.com/dotnet/fundamentals/syslib-diagnostics/syslib1011)
-instead of emitting an implementation.
+Generic methods receive the same diagnostics. The Microsoft generator implements them
+from version 11; earlier versions report
+[SYSLIB1011](https://learn.microsoft.com/dotnet/fundamentals/syslib-diagnostics/syslib1011).
 
 Placeholder-to-parameter matching is case-insensitive and ignores parameter
 order. The first `ILogger`, `LogLevel`, and `Exception` parameters are
-special; later instances are ordinary template parameters. Format specifiers
+special, including a type parameter constrained to an exception; later instances are
+ordinary template parameters. Format specifiers
 such as `{Value:E}` remain unchanged.
 
 | Rule | `[LoggerMessage]` / `Define` |

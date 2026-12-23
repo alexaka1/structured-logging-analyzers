@@ -563,19 +563,13 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var exceptionType = known.Exception;
-        if (exceptionType is null)
-        {
-            return;
-        }
-
-        var invalid = FindInvalidExceptionArgument(context, arguments, template, exceptionType);
+        var invalid = FindInvalidExceptionArgument(context, arguments, template, known);
         if (invalid is null)
         {
             return;
         }
 
-        if (!HasExceptionOverload(method, exceptionType, template.Parameter.Name))
+        if (!HasExceptionOverload(context, method, known, template.Parameter.Name))
         {
             return;
         }
@@ -589,11 +583,12 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         SyntaxNodeAnalysisContext context,
         List<BoundTemplateArgument> arguments,
         BoundTemplateArgument template,
-        INamedTypeSymbol exceptionType)
+        KnownSymbols known)
     {
         foreach (var argument in arguments)
         {
-            if (argument.Ordinal <= template.Ordinal)
+            if (argument.Ordinal <= template.Ordinal ||
+                !PropertyArgumentMapper.IsTemplateValue(argument.Parameter))
             {
                 continue;
             }
@@ -602,14 +597,14 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             {
                 foreach (var element in PropertyArgumentMapper.GetArrayElements(argument.Expression))
                 {
-                    if (IsExceptionValue(context, element, exceptionType))
+                    if (IsExceptionValue(context, element, known))
                     {
                         return element;
                     }
                 }
             }
 
-            if (IsExceptionValue(context, argument.Expression, exceptionType))
+            if (IsExceptionValue(context, argument.Expression, known))
             {
                 return argument.Expression;
             }
@@ -621,50 +616,49 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     private static bool IsExceptionValue(
         SyntaxNodeAnalysisContext context,
         ExpressionSyntax expression,
-        INamedTypeSymbol exceptionType) =>
+        KnownSymbols known) =>
         !SyntaxFilters.IsSimpleLiteralThatCannotBeExceptionOrComplex(expression) &&
         context.SemanticModel.GetTypeInfo(expression, context.CancellationToken).Type is { } type &&
-        IsOrDerivedFrom(type, exceptionType);
+        LoggerMessageParameterMapper.IsException(type, known);
 
-    private static bool HasExceptionOverload(IMethodSymbol method, INamedTypeSymbol exceptionType,
+    private static bool HasExceptionOverload(
+        SyntaxNodeAnalysisContext context,
+        IMethodSymbol method,
+        KnownSymbols known,
         string templateParameterName)
     {
-        var type = method.ContainingType;
-        if (type is null)
+        for (var type = method.ContainingType; type is not null; type = type.BaseType)
         {
-            return false;
+            foreach (var member in type.GetMembers(method.Name))
+            {
+                if (member is IMethodSymbol candidate &&
+                    TakesExceptionBeforeTemplate(candidate, known, templateParameterName) &&
+                    context.SemanticModel.IsAccessible(context.Node.SpanStart, candidate))
+                {
+                    return true;
+                }
+            }
         }
 
-        foreach (var member in type.GetMembers(method.Name))
+        return false;
+    }
+
+    private static bool TakesExceptionBeforeTemplate(
+        IMethodSymbol candidate,
+        KnownSymbols known,
+        string templateParameterName)
+    {
+        foreach (var parameter in candidate.Parameters)
         {
-            if (member is not IMethodSymbol candidate)
+            if (parameter.Name != templateParameterName)
             {
                 continue;
             }
 
-            IParameterSymbol? templateParameter = null;
-            foreach (var parameter in candidate.Parameters)
+            foreach (var earlier in candidate.Parameters)
             {
-                if (parameter.Name == templateParameterName)
-                {
-                    templateParameter = parameter;
-                    break;
-                }
-            }
-
-            if (templateParameter is null)
-            {
-                continue;
-            }
-
-            foreach (var parameter in candidate.Parameters)
-            {
-                if (templateParameter.Ordinal <= parameter.Ordinal)
-                {
-                    break;
-                }
-
-                if (IsOrDerivedFrom(parameter.Type, exceptionType))
+                if (earlier.Ordinal < parameter.Ordinal &&
+                    LoggerMessageParameterMapper.IsException(earlier.Type, known))
                 {
                     return true;
                 }
@@ -1016,40 +1010,6 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             default:
                 return null;
         }
-    }
-
-    private static bool IsOrDerivedFrom(ITypeSymbol type, INamedTypeSymbol baseType)
-    {
-        return IsOrDerivedFrom(type, baseType, depth: 0);
-    }
-
-    private static bool IsOrDerivedFrom(ITypeSymbol type, INamedTypeSymbol baseType, int depth)
-    {
-        if (depth >= 16)
-        {
-            return false;
-        }
-
-        if (type is ITypeParameterSymbol typeParameter)
-        {
-            foreach (var constraint in typeParameter.ConstraintTypes)
-            {
-                if (IsOrDerivedFrom(constraint, baseType, depth + 1))
-                {
-                    return true;
-                }
-            }
-        }
-
-        for (var current = type; current != null; current = current.BaseType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current, baseType))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }
 

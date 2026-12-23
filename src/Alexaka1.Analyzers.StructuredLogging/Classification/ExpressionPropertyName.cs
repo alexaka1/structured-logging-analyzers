@@ -1,5 +1,3 @@
-using System.Text;
-
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -81,23 +79,14 @@ internal static class ExpressionPropertyName
 
     private static string ConcatenateParts(List<string> parts)
     {
-        var builder = new StringBuilder();
-        for (var i = 0; i < parts.Count; i++)
+        var last = parts[parts.Count - 1];
+        if (last.StartsWith("Get", StringComparison.Ordinal) && last.Length > 3 && char.IsUpper(last[3]))
         {
-            var part = parts[i];
-            if (i == parts.Count - 1 &&
-                part.StartsWith("Get", StringComparison.Ordinal) &&
-                part.Length > 3 &&
-                char.IsUpper(part[3]))
-            {
-                part = part.Substring(3);
-            }
-
-            // Keeps the word boundary of a member in camelCase.
-            builder.Append(i == 0 || part.Length == 0 ? part : char.ToUpperInvariant(part[0]) + part.Substring(1));
+            parts[parts.Count - 1] = last.Substring(3);
         }
 
-        return builder.ToString();
+        // The separator keeps the word boundaries of `origin.fullSync` and `user.URLs.Length`.
+        return string.Join("_", parts);
     }
 
     private static List<string> CollectNameParts(ExpressionSyntax expression)

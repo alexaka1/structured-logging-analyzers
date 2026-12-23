@@ -36,6 +36,7 @@ public sealed class ExpressionPropertyNameTests
     [InlineData("new List<int>()", "List", "List")]
     [InlineData("origin.fullSync", "FullSync", "OriginFullSync")]
     [InlineData("URL.path", "Path", "UrlPath")]
+    [InlineData("user.URLs.Length", "Length", "UserUrlsLength")]
     public void Suggests_leaf_and_qualified_pascal_names(string expression, string leaf, string qualified)
     {
         var syntax = SyntaxFactory.ParseExpression(expression);

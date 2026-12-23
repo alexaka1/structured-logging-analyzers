@@ -262,6 +262,59 @@ public sealed class DetectionTests
                         """);
 
     [Fact]
+    public Task Exception_overload_must_be_callable() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using System;
+                        using Serilog.Core;
+                        class BaseLog
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            public virtual void Inherited(string template, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            public void Inherited(Exception ex, string template, params object[] args) { }
+
+                            [MessageTemplateFormatMethod("template")]
+                            public virtual void Hidden(string template, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            private void Hidden(Exception ex, string template, params object[] args) { }
+                        }
+                        class SubLog : BaseLog
+                        {
+                            public override void Inherited(string template, params object[] args) { }
+                            public override void Hidden(string template, params object[] args) { }
+                        }
+                        class C
+                        {
+                            void M(SubLog log, Exception ex)
+                            {
+                                log.Inherited("{E}", {|AASL0005:ex|});
+                                log.Hidden("{E}", ex);
+                            }
+                        }
+                        """,
+        requireSuccessfulCompilation: true);
+
+    [Fact]
+    public Task Exception_parameter_of_a_wrapper_is_not_a_template_value() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using System;
+                        using Serilog.Core;
+                        static class Wrappers
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            static void Audit(string template, Exception error, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            static void Audit(Exception error, string template, params object[] args) { }
+                            static void M(Exception ex, int id)
+                            {
+                                Audit("Failed {Id}", ex, id);
+                                Audit("Failed {Id} {Other}", ex, id, {|AASL0005:ex|});
+                            }
+                        }
+                        """,
+        requireSuccessfulCompilation: true);
+
+    [Fact]
     public Task Contextual_logger_accepts_categories_the_type_does_not_own() => AnalyzerTestHost.VerifyAsync(
         /*lang=csharp*/ """
                         using Microsoft.Extensions.Logging;

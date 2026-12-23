@@ -63,11 +63,6 @@ internal static class PropertyNaming
 
     public static string SuggestFromExpression(string raw, PropertyNamingStyle style)
     {
-        if (string.IsNullOrEmpty(raw))
-        {
-            return Suggest("Value", style);
-        }
-
         var trimmed = raw;
         if (trimmed.StartsWith("Get", StringComparison.Ordinal) && trimmed.Length > 3 && char.IsUpper(trimmed[3]))
         {
