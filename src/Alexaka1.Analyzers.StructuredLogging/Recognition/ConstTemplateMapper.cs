@@ -457,10 +457,7 @@ internal static class ConstTemplateMapper
                 continue;
             }
 
-            var tree = identifier.SyntaxTree;
-            var model = ReferenceEquals(tree, callerModel.SyntaxTree)
-                ? callerModel
-                : semanticModels.GetOrAdd(tree, t => callerModel.Compilation.GetSemanticModel(t));
+            var model = GetModel(callerModel, identifier.SyntaxTree, semanticModels);
             var symbol = model.GetSymbolInfo(identifier, cancellationToken).Symbol;
             // `Messages<int>.Message` is a constructed symbol of the same constant.
             if (!SymbolEqualityComparer.Default.Equals(symbol?.OriginalDefinition, constSymbol))
@@ -477,6 +474,14 @@ internal static class ConstTemplateMapper
 
         return uses == 1;
     }
+
+    internal static SemanticModel GetModel(
+        SemanticModel callerModel,
+        SyntaxTree tree,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels) =>
+        ReferenceEquals(tree, callerModel.SyntaxTree)
+            ? callerModel
+            : semanticModels.GetOrAdd(tree, t => callerModel.Compilation.GetSemanticModel(t));
 
     private static ImmutableDictionary<string, ImmutableArray<SyntaxToken>> IndexIdentifierTokens(
         INamedTypeSymbol containingType,

@@ -97,7 +97,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                         return;
                     }
 
-                    AnalyzeConstructor(ctx, classifier, usingAliases!);
+                    AnalyzeConstructor(ctx, classifier, semanticModels, usingAliases!);
                 },
                 SyntaxKind.ConstructorDeclaration);
 
@@ -109,7 +109,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                         return;
                     }
 
-                    AnalyzeTypePrimaryConstructor(ctx, classifier, usingAliases!);
+                    AnalyzeTypePrimaryConstructor(ctx, classifier, semanticModels, usingAliases!);
                 },
                 SyntaxKind.ClassDeclaration,
                 SyntaxKind.StructDeclaration,
@@ -569,7 +569,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (!HasExceptionOverload(context, method, known, template.Parameter.Name))
+        if (!HasExceptionOverload(context, method, invalid, known, template.Parameter.Name))
         {
             return;
         }
@@ -621,44 +621,30 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         context.SemanticModel.GetTypeInfo(expression, context.CancellationToken).Type is { } type &&
         LoggerMessageParameterMapper.IsException(type, known);
 
+    // The method group holds the overloads this call could use, including inherited ones.
     private static bool HasExceptionOverload(
         SyntaxNodeAnalysisContext context,
         IMethodSymbol method,
+        ExpressionSyntax exception,
         KnownSymbols known,
         string templateParameterName)
     {
-        for (var type = method.ContainingType; type is not null; type = type.BaseType)
+        var invocation = (InvocationExpressionSyntax)context.Node;
+        foreach (var member in context.SemanticModel.GetMemberGroup(invocation.Expression, context.CancellationToken))
         {
-            foreach (var member in type.GetMembers(method.Name))
-            {
-                if (member is IMethodSymbol candidate &&
-                    TakesExceptionBeforeTemplate(candidate, known, templateParameterName) &&
-                    context.SemanticModel.IsAccessible(context.Node.SpanStart, candidate))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static bool TakesExceptionBeforeTemplate(
-        IMethodSymbol candidate,
-        KnownSymbols known,
-        string templateParameterName)
-    {
-        foreach (var parameter in candidate.Parameters)
-        {
-            if (parameter.Name != templateParameterName)
+            if (member is not IMethodSymbol candidate ||
+                (candidate.IsStatic != method.IsStatic && invocation.Expression is not SimpleNameSyntax) ||
+                candidate.Parameters.FirstOrDefault(p => p.Name == templateParameterName) is not { } template)
             {
                 continue;
             }
 
-            foreach (var earlier in candidate.Parameters)
+            foreach (var parameter in candidate.Parameters)
             {
-                if (earlier.Ordinal < parameter.Ordinal &&
-                    LoggerMessageParameterMapper.IsException(earlier.Type, known))
+                if (parameter.Ordinal < template.Ordinal &&
+                    LoggerMessageParameterMapper.IsException(parameter.Type, known) &&
+                    (parameter.Type is ITypeParameterSymbol ||
+                     context.SemanticModel.ClassifyConversion(exception, parameter.Type).IsImplicit))
                 {
                     return true;
                 }
@@ -814,6 +800,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     private static void AnalyzeConstructor(
         SyntaxNodeAnalysisContext context,
         LoggingInvocationClassifier classifier,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         UsingAliasCache usingAliases)
     {
         var constructor = (ConstructorDeclarationSyntax)context.Node;
@@ -827,12 +814,14 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             constructor.ParameterList,
             isConstructor: true,
             classifier,
+            semanticModels,
             usingAliases);
     }
 
     private static void AnalyzeTypePrimaryConstructor(
         SyntaxNodeAnalysisContext context,
         LoggingInvocationClassifier classifier,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         UsingAliasCache usingAliases)
     {
         var typeDecl = (TypeDeclarationSyntax)context.Node;
@@ -846,6 +835,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             typeDecl.ParameterList,
             isConstructor: false,
             classifier,
+            semanticModels,
             usingAliases);
     }
 
@@ -854,6 +844,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         ParameterListSyntax parameterList,
         bool isConstructor,
         LoggingInvocationClassifier classifier,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         UsingAliasCache usingAliases)
     {
         var aliases = usingAliases.GetAliases(parameterList.SyntaxTree, context.CancellationToken);
@@ -900,7 +891,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             }
 
             if (IsMismatchedCategory(containing, typeArgument) &&
-                !IsPassedToCreatedObject(context, parameterList, type, typeArgument))
+                !IsPassedToCreatedObject(context, containing, type, typeArgument, semanticModels))
             {
                 (mismatches ??= new List<Location>()).Add(parameter.Type.GetLocation());
             }
@@ -920,20 +911,26 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     // `Parser Create() => new Parser(_logger)` needs an `ILogger<Parser>`.
     private static bool IsPassedToCreatedObject(
         SyntaxNodeAnalysisContext context,
-        ParameterListSyntax parameterList,
+        INamedTypeSymbol containing,
         ITypeSymbol loggerType,
-        ITypeSymbol category)
+        ITypeSymbol category,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels)
     {
-        var model = context.SemanticModel;
-        foreach (var node in parameterList.FirstAncestorOrSelf<TypeDeclarationSyntax>()!.DescendantNodes())
+        foreach (var reference in containing.DeclaringSyntaxReferences)
         {
-            if (node is BaseObjectCreationExpressionSyntax { ArgumentList.Arguments: { Count: > 0 } arguments } &&
-                SymbolEqualityComparer.Default.Equals(
-                    model.GetTypeInfo(node, context.CancellationToken).Type, category) &&
-                arguments.Any(argument => SymbolEqualityComparer.Default.Equals(
-                    model.GetTypeInfo(argument.Expression, context.CancellationToken).Type, loggerType)))
+            var declaration = reference.GetSyntax(context.CancellationToken);
+            var model = ConstTemplateMapper.GetModel(context.SemanticModel, declaration.SyntaxTree, semanticModels);
+            foreach (var node in declaration.DescendantNodes(node =>
+                         node == declaration || node is not TypeDeclarationSyntax))
             {
-                return true;
+                if (node is BaseObjectCreationExpressionSyntax { ArgumentList.Arguments: { Count: > 0 } arguments } &&
+                    SymbolEqualityComparer.Default.Equals(
+                        model.GetTypeInfo(node, context.CancellationToken).Type, category) &&
+                    arguments.Any(argument => SymbolEqualityComparer.Default.Equals(
+                        model.GetTypeInfo(argument.Expression, context.CancellationToken).Type, loggerType)))
+                {
+                    return true;
+                }
             }
         }
 

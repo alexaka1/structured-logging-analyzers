@@ -261,37 +261,28 @@ public sealed class DetectionTests
                         class C { void M(SubLog log) => log.Write("{|AASL0009:{userId}|}", 1); }
                         """);
 
-    [Fact]
-    public Task Exception_overload_must_be_callable() => AnalyzerTestHost.VerifyAsync(
-        /*lang=csharp*/ """
-                        using System;
-                        using Serilog.Core;
-                        class BaseLog
-                        {
-                            [MessageTemplateFormatMethod("template")]
-                            public virtual void Inherited(string template, params object[] args) { }
-                            [MessageTemplateFormatMethod("template")]
-                            public void Inherited(Exception ex, string template, params object[] args) { }
-
-                            [MessageTemplateFormatMethod("template")]
-                            public virtual void Hidden(string template, params object[] args) { }
-                            [MessageTemplateFormatMethod("template")]
-                            private void Hidden(Exception ex, string template, params object[] args) { }
-                        }
-                        class SubLog : BaseLog
-                        {
-                            public override void Inherited(string template, params object[] args) { }
-                            public override void Hidden(string template, params object[] args) { }
-                        }
-                        class C
-                        {
-                            void M(SubLog log, Exception ex)
-                            {
-                                log.Inherited("{E}", {|AASL0005:ex|});
-                                log.Hidden("{E}", ex);
-                            }
-                        }
-                        """,
+    [Theory]
+    [InlineData("public void Write(Exception error, string template, params object[] args) { }", true)]
+    [InlineData("private void Write(Exception error, string template, params object[] args) { }", false)]
+    [InlineData("public static void Write(Exception error, string template, params object[] args) { }", false)]
+    [InlineData("public void Write(ArgumentException error, string template, params object[] args) { }", false)]
+    public Task Exception_overload_must_be_callable(string inherited, bool reported) => AnalyzerTestHost.VerifyAsync(
+        $$"""
+          using System;
+          using Serilog.Core;
+          class BaseLog
+          {
+              [MessageTemplateFormatMethod("template")]
+              public virtual void Write(string template, params object[] args) { }
+              [MessageTemplateFormatMethod("template")]
+              {{inherited}}
+          }
+          class SubLog : BaseLog
+          {
+              public override void Write(string template, params object[] args) { }
+          }
+          class C { void M(SubLog log, Exception ex) => log.Write("{E}", {{(reported ? "{|AASL0005:ex|}" : "ex")}}); }
+          """,
         requireSuccessfulCompilation: true);
 
     [Fact]
@@ -331,6 +322,28 @@ public sealed class DetectionTests
                             Worker Create() => new Worker(Log.ForContext<Worker>());
                             Worker CreateShort() => new(Log.ForContext<Worker>());
                         }
+                        """);
+
+    [Fact]
+    public Task Contextual_logger_can_be_passed_on_in_another_part() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using Microsoft.Extensions.Logging;
+                        class Worker { public Worker(ILogger<Worker> log) { } }
+                        partial class Root(ILogger<Worker> log) { }
+                        class Outer({|AASL0004:ILogger<Worker>|} log)
+                        {
+                            class Inner { Worker Create(ILogger<Worker> log) => new Worker(log); }
+                        }
+                        """,
+        additionalSources: [("/0/Root.cs", "partial class Root { Worker Create() => new Worker(log); }")],
+        requireSuccessfulCompilation: true);
+
+    [Fact]
+    public Task Constructor_outside_a_type_does_not_crash() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using Microsoft.Extensions.Logging;
+                        class Other { }
+                        namespace N { public C({|AASL0004:ILogger<Other>|} log) { } }
                         """);
 
     [Fact]

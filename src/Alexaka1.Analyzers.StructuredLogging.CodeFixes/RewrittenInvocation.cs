@@ -38,7 +38,10 @@ internal readonly struct RewrittenInvocation
         foreach (var node in updatedTree.GetRoot(cancellationToken).GetAnnotatedNodes(annotation))
         {
             if (node is InvocationExpressionSyntax syntax &&
-                updatedModel.GetSymbolInfo(syntax, cancellationToken).Symbol is IMethodSymbol method)
+                updatedModel.GetSymbolInfo(syntax, cancellationToken).Symbol is IMethodSymbol method &&
+                (original.Parent is ExpressionStatementSyntax ||
+                 updatedModel.GetTypeInfo(syntax, cancellationToken).Type?.ToDisplayString() ==
+                 model.GetTypeInfo(original, cancellationToken).Type?.ToDisplayString()))
             {
                 return new RewrittenInvocation(updatedModel, syntax, method);
             }

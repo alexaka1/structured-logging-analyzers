@@ -55,6 +55,7 @@ public sealed class ExpressionPropertyNameTests
     [InlineData("this")]
     [InlineData("string.Join(\",\", ids)")]
     [InlineData("new { Test = 1 }")]
+    [InlineData("order.")]
     public void Withholds_when_no_identifier(string expression)
     {
         var syntax = SyntaxFactory.ParseExpression(expression);

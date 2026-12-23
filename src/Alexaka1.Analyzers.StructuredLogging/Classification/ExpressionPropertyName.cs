@@ -15,7 +15,8 @@ internal static class ExpressionPropertyName
     public static string? TrySuggest(ExpressionSyntax expression, PropertyNamingStyle style, Kind kind)
     {
         var parts = CollectNameParts(expression);
-        if (parts.Count == 0)
+        // The name after the dot of an unfinished `order.` is empty.
+        if (parts.Count == 0 || parts.Contains(""))
         {
             return null;
         }

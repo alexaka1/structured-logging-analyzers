@@ -194,6 +194,11 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return null;
         }
 
+        if (!KeepsOtherParameters(invocation, arguments, template.Value, exceptionArgument, bound, cancellationToken))
+        {
+            return null;
+        }
+
         return new FixCandidate(invocation, method, template.Value, exceptionArgument, moved);
     }
 
@@ -780,12 +785,12 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         ExpressionSyntax reader,
         ExpressionSyntax caller) =>
         ReadsMemberOfSharedValue(model, reader, caller) ||
-        ReadsStateOfCalledType(model, reader, caller) ||
+        ReadsStateChangedBy(model, reader, caller) ||
         ReadsLocalUsedByNestedFunction(model, reader, caller);
 
-    // `count` can change when a method of the type that declares it runs first, and so can `pending.Count`
-    // when `pending` is readonly.
-    private static bool ReadsStateOfCalledType(
+    // `count` and `pending.Count` can change when unknown code runs first. Only calls into other libraries that
+    // cannot reach the state of this project are known to leave it alone.
+    private static bool ReadsStateChangedBy(
         SemanticModel model,
         ExpressionSyntax reader,
         ExpressionSyntax caller)
@@ -802,23 +807,82 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 continue;
             }
 
-            foreach (var call in caller.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
+            var isShared = IsDeclaredHere(model, state!) && !StartsWithLocal(model, name);
+            foreach (var call in caller.DescendantNodesAndSelf().Where(IsCall))
             {
                 var called = model.GetSymbolInfo(call).Symbol;
-                // The body of a delegate is unknown, but it is most likely written in this type.
-                var isDelegate = called is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke };
-                var calledType = isDelegate
-                    ? model.GetEnclosingSymbol(call.SpanStart)?.ContainingType
-                    : called?.ContainingType;
-                if ((isDelegate && isMutable) ||
-                    SymbolEqualityComparer.Default.Equals(calledType, state!.ContainingType))
+                if (RunsDelegate(model, call) ? isShared || isMutable : isShared && CanReachThisProject(model, call))
                 {
                     return true;
+                }
+
+                for (var type = call is InvocationExpressionSyntax ? called?.ContainingType : null;
+                     type is not null;
+                     type = type.BaseType)
+                {
+                    if (SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,
+                            state!.ContainingType?.OriginalDefinition))
+                    {
+                        return true;
+                    }
                 }
             }
         }
 
         return false;
+    }
+
+    private static bool CanReachThisProject(SemanticModel model, SyntaxNode call) =>
+        model.GetSymbolInfo(call).Symbol is not { } called ||
+        IsDeclaredHere(model, called) ||
+        (call is InvocationExpressionSyntax invocation &&
+         !StartsWithLocal(model, invocation.Expression) &&
+         model.GetSymbolInfo(FirstPart(invocation.Expression)).Symbol is not INamespaceOrTypeSymbol);
+
+    private static bool IsDeclaredHere(SemanticModel model, ISymbol symbol) =>
+        SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, model.Compilation.Assembly);
+
+    private static bool RunsDelegate(SemanticModel model, SyntaxNode call)
+    {
+        var arguments = call switch
+        {
+            InvocationExpressionSyntax invocation => invocation.ArgumentList,
+            BaseObjectCreationExpressionSyntax creation => creation.ArgumentList,
+            _ => null
+        };
+        return model.GetSymbolInfo(call).Symbol is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke } ||
+               arguments?.Arguments.Any(argument =>
+                   model.GetTypeInfo(argument.Expression).ConvertedType?.TypeKind == TypeKind.Delegate) == true;
+    }
+
+    private static bool StartsWithLocal(SemanticModel model, ExpressionSyntax expression) =>
+        model.GetSymbolInfo(FirstPart(expression)).Symbol is ILocalSymbol or IParameterSymbol { IsThis: false };
+
+    // The `order` of `order.Customer.Name`, given either the whole expression or one of its names.
+    private static ExpressionSyntax FirstPart(ExpressionSyntax expression)
+    {
+        while (true)
+        {
+            var previous = expression switch
+            {
+                MemberAccessExpressionSyntax member => member.Expression,
+                ElementAccessExpressionSyntax element => element.Expression,
+                InvocationExpressionSyntax invocation => invocation.Expression,
+                _ when expression.Parent is MemberAccessExpressionSyntax member && member.Name == expression =>
+                    member.Expression,
+                _ when expression is MemberBindingExpressionSyntax or ElementBindingExpressionSyntax ||
+                       expression.Parent is MemberBindingExpressionSyntax =>
+                    expression.Ancestors().OfType<ConditionalAccessExpressionSyntax>()
+                        .First(access => !access.Expression.Contains(expression)).Expression,
+                _ => LiteralSpanMapper.Unwrap(expression)
+            };
+            if (previous == expression)
+            {
+                return expression;
+            }
+
+            expression = previous;
+        }
     }
 
     // `last` can change when a lambda or local function that assigns it runs first, and so can `queue.Count`
@@ -828,11 +892,9 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         ExpressionSyntax reader,
         ExpressionSyntax caller)
     {
-        if (!caller.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any(call =>
-                model.GetSymbolInfo(call).Symbol is IMethodSymbol
-                {
-                    MethodKind: MethodKind.DelegateInvoke or MethodKind.LocalFunction
-                }))
+        if (!caller.DescendantNodesAndSelf().Where(IsCall).Any(call =>
+                RunsDelegate(model, call) ||
+                model.GetSymbolInfo(call).Symbol is IMethodSymbol { MethodKind: MethodKind.LocalFunction }))
         {
             return false;
         }
@@ -908,14 +970,17 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         return false;
     }
 
+    private static bool IsCall(SyntaxNode node) =>
+        node is BaseObjectCreationExpressionSyntax or AwaitExpressionSyntax or InvocationExpressionSyntax
+        {
+            Expression: not IdentifierNameSyntax { Identifier.ValueText: "nameof" }
+        };
+
     private static bool RunsCode(ExpressionSyntax expression)
     {
         foreach (var node in expression.DescendantNodesAndSelf(node => node is not AnonymousFunctionExpressionSyntax))
         {
-            if (node is InvocationExpressionSyntax
-                {
-                    Expression: not IdentifierNameSyntax { Identifier.ValueText: "nameof" }
-                } or BaseObjectCreationExpressionSyntax or AssignmentExpressionSyntax or AwaitExpressionSyntax ||
+            if (IsCall(node) || node is AssignmentExpressionSyntax ||
                 node.IsKind(SyntaxKind.PreIncrementExpression) || node.IsKind(SyntaxKind.PostIncrementExpression) ||
                 node.IsKind(SyntaxKind.PreDecrementExpression) || node.IsKind(SyntaxKind.PostDecrementExpression))
             {
@@ -924,6 +989,34 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         return false;
+    }
+
+    // Without its exception, `Audit(string template, int eventId, params object[] values)` can become an overload
+    // that has no `eventId` and logs it as the first value.
+    private static bool KeepsOtherParameters(
+        InvocationExpressionSyntax invocation,
+        List<BoundTemplateArgument> arguments,
+        BoundTemplateArgument template,
+        ArgumentSyntax exceptionArgument,
+        RewrittenInvocation bound,
+        CancellationToken cancellationToken)
+    {
+        // The exception now takes the place of the template in the argument list.
+        var movedTemplate =
+            bound.Syntax.ArgumentList.Arguments[invocation.ArgumentList.Arguments.IndexOf(template.Argument) + 1];
+        var movedArguments =
+            TemplateArgumentResolver.MapArguments(bound.Model, bound.Syntax, bound.Method, cancellationToken);
+        return OtherArguments(arguments.FindAll(argument => argument.Argument != exceptionArgument), template.Argument)
+            .SequenceEqual(OtherArguments(movedArguments, movedTemplate));
+
+        static IEnumerable<(string, string)> OtherArguments(
+            List<BoundTemplateArgument> arguments, ArgumentSyntax template)
+        {
+            var ordinal = arguments.Find(argument => argument.Argument == template).Ordinal;
+            return arguments.Where(argument =>
+                    argument.Ordinal > ordinal && !PropertyArgumentMapper.IsTemplateValue(argument.Parameter))
+                .Select(argument => (argument.Parameter.Name, argument.Expression.ToString()));
+        }
     }
 
     private static bool IsMatchingExceptionOverload(
