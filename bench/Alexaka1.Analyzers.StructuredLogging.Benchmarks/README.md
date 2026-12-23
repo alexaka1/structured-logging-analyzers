@@ -37,6 +37,8 @@ The `[LoggerMessage]` generator does not run, so its partials carry CS8795. `--v
 
 ## Running
 
+The project targets .NET 10 because BenchmarkDotNet does not support .NET 11 yet, so the .NET 10 runtime must be installed next to the .NET 11 SDK.
+
 ```sh
 # Workloads compile, telemetry shape, cache avoidance, document/build parity
 dotnet run --project bench/Alexaka1.Analyzers.StructuredLogging.Benchmarks -c Release -- --verify
