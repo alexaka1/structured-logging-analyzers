@@ -177,7 +177,7 @@ find an override of `Object.ToString()`, with these exceptions:
   arguments, which also covers other dictionary types
 - reflection members and delegates, which Serilog logs as scalars
 - interfaces, structs, type parameters, and error types are not flagged
-- anonymous types always report AASL0001 instead
+- an anonymous object reports AASL0001 instead
 
 ## Naming
 

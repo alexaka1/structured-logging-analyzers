@@ -136,6 +136,19 @@ public sealed class DetectionTests
     public Task Serilog_ForContext_property_is_checked(string statement) => VerifyStatementAsync(statement);
 
     [Fact]
+    public Task Other_ForContext_signatures_are_ignored() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        class User { }
+                        class Adapter : Serilog.ILogger
+                        {
+                            public void Write(Serilog.Events.LogEvent logEvent) { }
+                            public Serilog.ILogger ForContext(string propertyName, object value, bool destructure = false) => this;
+                            void M(User user) => ForContext("User", user);
+                        }
+                        """,
+        requireSuccessfulCompilation: true);
+
+    [Fact]
     public Task Wrapper_can_forward_its_own_template() => AnalyzerTestHost.VerifyAsync(
         /*lang=csharp*/ """
                         using Serilog;
