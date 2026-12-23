@@ -669,10 +669,13 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 return true;
             }
 
-            // Both can have side effects, so their order is observable.
-            if (exceptionRunsCode &&
-                (RunsCode(arguments[i].Expression) ||
-                 ReadsMemberOfSharedValue(model, arguments[i].Expression, exceptionArgument.Expression)))
+            // Side effects make the order observable, as does reading a value that a call can change.
+            var argumentRunsCode = RunsCode(arguments[i].Expression);
+            if ((exceptionRunsCode && argumentRunsCode) ||
+                (exceptionRunsCode &&
+                 ReadsMemberOfSharedValue(model, arguments[i].Expression, exceptionArgument.Expression)) ||
+                (argumentRunsCode &&
+                 ReadsMemberOfSharedValue(model, exceptionArgument.Expression, arguments[i].Expression)))
             {
                 return true;
             }
@@ -767,22 +770,22 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
     // `errors.Count` can change when `errors.Dequeue()` runs first.
     private static bool ReadsMemberOfSharedValue(
         SemanticModel model,
-        ExpressionSyntax crossed,
-        ExpressionSyntax exception)
+        ExpressionSyntax reader,
+        ExpressionSyntax caller)
     {
-        if (!crossed.DescendantNodesAndSelf().Any(node => node is MemberAccessExpressionSyntax
+        if (!reader.DescendantNodesAndSelf().Any(node => node is MemberAccessExpressionSyntax
                 or ElementAccessExpressionSyntax or ConditionalAccessExpressionSyntax))
         {
             return false;
         }
 
-        foreach (var name in crossed.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        foreach (var name in reader.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
         {
             if (model.GetSymbolInfo(name).Symbol is
                 {
                     Kind: SymbolKind.Local or SymbolKind.Parameter or SymbolKind.Field or SymbolKind.Property
                 } value &&
-                exception.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(other =>
+                caller.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(other =>
                     other.Identifier.ValueText == value.Name &&
                     SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(other).Symbol, value)))
             {

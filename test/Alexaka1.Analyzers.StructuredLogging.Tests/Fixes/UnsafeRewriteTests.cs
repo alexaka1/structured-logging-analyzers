@@ -18,6 +18,7 @@ public sealed class UnsafeRewriteTests
           using Serilog;
           using Serilog.Context;
           using ZLogger;
+          class Operation { public Exception? LastError { get; set; } public bool TryFlush() => true; }
           class C
           {
               const int Width = 5;
@@ -73,6 +74,9 @@ public sealed class UnsafeRewriteTests
         "Log.Error(ex, \"\"\"Failed \"x\" \"\"\");")]
     [InlineData("""Log.Error("{A} {Ex}", id, {|AASL0005:Make()|});""", """Log.Error(Make(), "{A}", id);""")]
     [InlineData("""Log.Error("{A} {Ex}", Next(), {|AASL0005:Make()|});""", null)]
+    [InlineData("""var op = new Operation(); Log.Error("{A} {Ex}", op.TryFlush(), {|AASL0005:op.LastError|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", Next(), {|AASL0005:ex.InnerException|});""",
+        """Log.Error(ex.InnerException, "{A}", Next());""")]
     [InlineData(
         """var q = new System.Collections.Generic.Queue<Exception>(); Log.Error("{A} {Ex}", q.Count, {|AASL0005:q.Dequeue()|});""",
         null)]
