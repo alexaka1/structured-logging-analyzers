@@ -1,0 +1,86 @@
+name: Mutation Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    # Refreshes every verdict, because the other runs reuse steady ones.
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  MSBUILDDISABLENODEREUSE: '1'
+
+jobs:
+  mutato:
+    name: Mutation tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Publishes the reports on the pull request's Artifacts tab.
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # --since needs the history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          # mutato runs on .NET 10, the tests on .NET 11.
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Restore mutato
+        run: dotnet tool restore
+
+      - name: Restore mutato history
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mutato-cache
+          key: mutato-history-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            mutato-history-${{ runner.os }}-${{ github.ref_name }}-
+            mutato-history-${{ runner.os }}-
+
+      - name: Enable automated report artifact upload
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN);
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL);
+
+      - name: Mutation test
+        # HEAD^1 is the base the pull request merges into. In a stack that is the
+        # pull request below, while github.base_ref is main.
+        run: >-
+          dotnet mutato --plain
+          ${{ github.event_name == 'pull_request' && '--since HEAD^1' || '' }}
+          ${{ contains(fromJSON('["pull_request", "push"]'), github.event_name) && '--reuse' || '' }}
+        env:
+          MUTATO_CACHE_DIR: ${{ runner.temp }}/mutato-cache
+          # Publishes the reports on the pull request.
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Save mutato history
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mutato-cache
+          key: mutato-history-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}

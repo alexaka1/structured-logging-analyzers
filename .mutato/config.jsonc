@@ -1,0 +1,13 @@
+{
+  "$schema": "https://mutato.dev/schema/v1/config.json",
+  "projects": [
+    "src/Alexaka1.Analyzers.StructuredLogging/Analyzer.csproj",
+    "src/Alexaka1.Analyzers.StructuredLogging.CodeFixes/CodeFixes.csproj"
+  ],
+  "test-projects": [
+    "test/Alexaka1.Analyzers.StructuredLogging.Tests/Alexaka1.Analyzers.StructuredLogging.Tests.csproj"
+  ],
+  "configuration": "Release",
+  // These tests pack, build samples, and measure time, so each one costs seconds per mutant.
+  "exclude-test-classes": ["*PackageAndPerformanceTests"]
+}
