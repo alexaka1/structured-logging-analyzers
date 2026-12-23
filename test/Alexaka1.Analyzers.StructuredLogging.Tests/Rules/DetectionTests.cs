@@ -310,6 +310,43 @@ public sealed class DetectionTests
                         """,
         requireSuccessfulCompilation: true);
 
+    [Theory]
+    [InlineData("IEquatable<T>", "{|AASL0005:ex|}")]
+    [InlineData("IDisposable", "ex")]
+    public Task Generic_exception_overload_must_accept_the_exception(string constraint, string argument) =>
+        AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using System;
+              using Serilog.Core;
+              abstract class Fault : Exception, IEquatable<Fault> { public abstract bool Equals(Fault other); }
+              class C
+              {
+                  [MessageTemplateFormatMethod("template")]
+                  static void Write(string template, params object[] args) { }
+                  [MessageTemplateFormatMethod("template")]
+                  static void Write<T>(T error, string template, params object[] args) where T : Exception, {{constraint}} { }
+                  void M(Fault ex) => Write("{E}", {{argument}});
+              }
+              """,
+            requireSuccessfulCompilation: true);
+
+    [Fact]
+    public Task Exception_overload_must_be_an_extension_method_too() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using System;
+                        using Serilog;
+                        using Serilog.Core;
+                        static class Extensions
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            public static void Failed(this ILogger log, string template, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            public static void Failed(Exception error, string template, params object[] args) { }
+                        }
+                        class C { void M(ILogger log, Exception ex) => log.Failed("{E}", ex); }
+                        """,
+        requireSuccessfulCompilation: true);
+
     [Fact]
     public Task Exception_overload_must_exist_on_the_called_type() => AnalyzerTestHost.VerifyAsync(
         /*lang=csharp*/ """

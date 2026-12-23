@@ -45,6 +45,10 @@ public sealed class UnsafeRewriteTests
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Swapped(string template, object a, object b, object error) { }
               [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static string? Named(string template, params object[] values) => template;
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static string? Named(Exception error, string template, params object[] values) => template;
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Traced(string template, params object[] values) { }
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Traced(Exception error, string template,
@@ -259,6 +263,7 @@ public sealed class UnsafeRewriteTests
         """Exception? last = null; var retry = System.Threading.Tasks.Task.Run(() => last = ex); Log.Error("{A} {Ex}", retry.Wait(1), {|AASL0005:last|});""",
         null)]
     [InlineData("""Swapped("{A} {B} {Ex}", a: 1, b: 2, error: {|AASL0005:ex|});""", null)]
+    [InlineData("""name = Named("Failed {Ex}", {|AASL0005:ex|})!;""", """name = Named(ex, "Failed")!;""")]
     [InlineData("""Traced("Failed {A} {Ex}", name, {|AASL0005:ex|});""", null)]
     [InlineData("""Moved("Failed {A} {Ex}", name, {|AASL0005:ex|});""", null)]
     [InlineData("""Context(ex, "Failed {Ex}", {|AASL0005:Make()|});""", null)]

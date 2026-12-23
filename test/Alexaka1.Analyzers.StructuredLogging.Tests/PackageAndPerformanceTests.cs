@@ -306,6 +306,18 @@ public sealed class PackageAndPerformanceTests
                                     logger.Info(ex, "{A} {B}", otherEx, 1);
                                     ReadOnlySpan<object?> explicitSpan = [1];
                                     logger.Info(ex, "{A}", explicitSpan);
+                                    logger.Failed("{A}", ex);
+                                }
+                            }
+
+                            public static class Extensions
+                            {
+                                extension(Logger logger)
+                                {
+                                    [MessageTemplateFormatMethod("template")]
+                                    public void Failed(string template, params object[] args) { }
+                                    [MessageTemplateFormatMethod("template")]
+                                    public void Failed(Exception error, string template, params object[] args) { }
                                 }
                             }
                             """);
@@ -326,7 +338,8 @@ public sealed class PackageAndPerformanceTests
                     new SarifDiagnostic("AASL0001", "Program.cs", 11, 43),
                     new SarifDiagnostic("AASL0001", "Program.cs", 12, 26),
                     new SarifDiagnostic("AASL0005", "Program.cs", 13, 32),
-                    new SarifDiagnostic("AASL0005", "Program.cs", 14, 36)
+                    new SarifDiagnostic("AASL0005", "Program.cs", 14, 36),
+                    new SarifDiagnostic("AASL0005", "Program.cs", 17, 30)
                 ]),
                 diagnostics);
         }
