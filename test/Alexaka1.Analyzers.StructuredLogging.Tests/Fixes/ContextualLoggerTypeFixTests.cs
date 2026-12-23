@@ -207,4 +207,49 @@ public sealed class ContextualLoggerTypeFixTests
             typeof(ReplaceContextualLoggerTypeCodeFixProvider),
             remainingCount: 1);
     }
+
+    [Theory]
+    [InlineData("Microsoft.Extensions.Logging.ILogger<{0}>")]
+    [InlineData("global::Microsoft.Extensions.Logging.ILogger<{0}>")]
+    [InlineData("Microsoft.Extensions.Logging.ILogger<{0}>?")]
+    [InlineData("Logging::ILogger<{0}>")]
+    [InlineData("ILogger< /* category */ {0} >")]
+    public Task Every_spelling_of_the_logger_type_is_fixed(string type)
+    {
+        static string Source(string field, string parameter) =>
+            $$"""
+              #nullable enable
+              using Microsoft.Extensions.Logging;
+              using Logging = Microsoft.Extensions.Logging;
+              class Other { }
+              class A
+              {
+                  {{field}} _log;
+                  public A({{parameter}} log) => _log = log;
+              }
+              """;
+
+        var wrong = type.Replace("{0}", "Other", StringComparison.Ordinal);
+        var right = type.Replace("{0}", "A", StringComparison.Ordinal);
+        return AnalyzerTestHost.VerifyFixAsync(
+            Source(wrong, "{|AASL0004:" + wrong + "|}"),
+            Source(right, right),
+            "AASL0004",
+            typeof(ReplaceContextualLoggerTypeCodeFixProvider));
+    }
+
+    [Fact]
+    public Task Statically_imported_ForContext_is_fixed()
+    {
+        const string source = """
+                              using static Serilog.Log;
+                              class Other { }
+                              class A { Serilog.ILogger _log = 0; }
+                              """;
+        return AnalyzerTestHost.VerifyFixAsync(
+            source.Replace("0", "{|AASL0004:ForContext<Other>()|}", StringComparison.Ordinal),
+            source.Replace("0", "ForContext<A>()", StringComparison.Ordinal),
+            "AASL0004",
+            typeof(ReplaceContextualLoggerTypeCodeFixProvider));
+    }
 }

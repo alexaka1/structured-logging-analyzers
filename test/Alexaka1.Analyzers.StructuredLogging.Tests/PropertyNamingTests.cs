@@ -69,6 +69,7 @@ public sealed class PropertyNamingTests
     [InlineData("exception.type", "exception.type")]
     [InlineData("db.system.name", "db.system.name")]
     [InlineData("OrderId", "order_id")]
+    [InlineData("SizeZ", "size_z")]
     [InlineData("http.response.StatusCode", "http.response.status_code")]
     [InlineData("myProperty", "my_property")]
     [InlineData("HTTP.StatusCode", "http.status_code")]

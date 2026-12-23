@@ -11,7 +11,10 @@ internal static class TypeClassifier
 
     private static bool NeedsDestructuring(ITypeSymbol? type, int depth)
     {
-        if (type is null || type.TypeKind == TypeKind.Error || depth > MaxElementDepth)
+        if (type is null ||
+            type.SpecialType == SpecialType.System_String ||
+            type.TypeKind == TypeKind.Error ||
+            depth > MaxElementDepth)
         {
             return false;
         }
@@ -56,16 +59,7 @@ internal static class TypeClassifier
             return !inspectingObjectItself;
         }
 
-        if (IsPredefinedNumeric(type) ||
-            type.SpecialType == SpecialType.System_String ||
-            IsGuid(type) ||
-            IsSerilogScalarClass(type))
-        {
-            return false;
-        }
-
-        if (type.TypeKind is TypeKind.Interface or TypeKind.Struct or TypeKind.Enum or TypeKind.TypeParameter
-            or TypeKind.Pointer or TypeKind.Delegate)
+        if (IsSerilogScalarClass(type))
         {
             return false;
         }
@@ -100,12 +94,6 @@ internal static class TypeClassifier
         return false;
     }
 
-    private static bool IsGuid(ITypeSymbol type)
-    {
-        return type.Name == "Guid" &&
-               type.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
-    }
-
     // Serilog logs reflection members and delegates as scalars even with `@`.
     private static bool IsSerilogScalarClass(ITypeSymbol type) =>
         type.SpecialType is SpecialType.System_Delegate or SpecialType.System_MulticastDelegate ||
@@ -116,38 +104,9 @@ internal static class TypeClassifier
              ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }
          });
 
-    private static bool IsPredefinedNumeric(ITypeSymbol type)
-    {
-        switch (type.SpecialType)
-        {
-            case SpecialType.System_Byte:
-            case SpecialType.System_SByte:
-            case SpecialType.System_Int16:
-            case SpecialType.System_UInt16:
-            case SpecialType.System_Int32:
-            case SpecialType.System_UInt32:
-            case SpecialType.System_Int64:
-            case SpecialType.System_UInt64:
-            case SpecialType.System_Decimal:
-            case SpecialType.System_Single:
-            case SpecialType.System_Double:
-            case SpecialType.System_Char:
-            case SpecialType.System_IntPtr:
-            case SpecialType.System_UIntPtr:
-                return true;
-            default:
-                return false;
-        }
-    }
-
     private static bool TryGetEnumerableElement(ITypeSymbol type, out ITypeSymbol element)
     {
         element = null!;
-        if (type.SpecialType == SpecialType.System_String)
-        {
-            return false;
-        }
-
         if (type is INamedTypeSymbol named &&
             named.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T &&
             named.TypeArguments.Length == 1)

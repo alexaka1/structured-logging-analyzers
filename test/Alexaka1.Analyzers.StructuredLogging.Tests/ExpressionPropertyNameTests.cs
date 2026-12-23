@@ -19,6 +19,21 @@ public sealed class ExpressionPropertyNameTests
     [InlineData("nameof(OrderId)", "OrderId", "OrderId")]
     [InlineData("new Order()", "Order", "Order")]
     [InlineData("(int)orderId", "OrderId", "OrderId")]
+    [InlineData("order!.Id!", "Id", "OrderId")]
+    [InlineData("route.Getaway", "Getaway", "RouteGetaway")]
+    [InlineData("cache.Get()", "Get", "CacheGet")]
+    [InlineData("order.GetCustomer().Name", "Name", "OrderGetCustomerName")]
+    [InlineData("order.Id.ToString(\"N\")", "Id", "OrderId")]
+    [InlineData("order?.ToString()", "Order", "Order")]
+    [InlineData("orders[0].Id", "Id", "OrdersItemId")]
+    [InlineData("orders?[0]", "Item", "OrdersItem")]
+    [InlineData("(await LoadAsync())", "LoadAsync", "LoadAsync")]
+    [InlineData("isOpen ? order.Id : 0", "Id", "OrderId")]
+    [InlineData("isOpen ? 0 : order.Id", "Id", "OrderId")]
+    [InlineData("this.order.Id", "Id", "OrderId")]
+    [InlineData("new Shop.Order()", "Order", "Order")]
+    [InlineData("new global::Order()", "Order", "Order")]
+    [InlineData("new List<int>()", "List", "List")]
     public void Suggests_leaf_and_qualified_pascal_names(string expression, string leaf, string qualified)
     {
         var syntax = SyntaxFactory.ParseExpression(expression);
@@ -35,6 +50,7 @@ public sealed class ExpressionPropertyNameTests
     [InlineData("\"text\"")]
     [InlineData("true")]
     [InlineData("this")]
+    [InlineData("string.Join(\",\", ids)")]
     [InlineData("new { Test = 1 }")]
     public void Withholds_when_no_identifier(string expression)
     {

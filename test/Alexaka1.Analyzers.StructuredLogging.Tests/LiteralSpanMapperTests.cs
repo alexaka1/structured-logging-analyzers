@@ -141,6 +141,81 @@ public sealed class LiteralSpanMapperTests
         Assert.Equal("}", text.ToString(closeSpan.Value));
     }
 
+    [Theory]
+    [InlineData("\"plain {Name}\"")]
+    [InlineData("\"\"")]
+    [InlineData("@\"plain {Name}\"")]
+    [InlineData("@\"say \"\"{Name}\"\" and \"\"\"\" twice\"")]
+    [InlineData("\"\\t{Name}\\\\ \\\"quoted\\\" \\0\\a\\b\\f\\n\\r\\v\\'\"")]
+    [InlineData("\"\\u007bName\\u007D \\u00aF\"")]
+    [InlineData("\"\\x7bName\\x7D \\x1 \\xaf \\xAFg \\x007Bb\"")]
+    [InlineData("\"\\U0000007BName} \\U0001F600 \\U0000FFFF \\U00010000 \\U0010FFFF {B}\"")]
+    [InlineData("\"\"\"plain \"{Name}\" quoted\"\"\"")]
+    [InlineData("\"\"\"\"a \"\"\" b {Name}\"\"\"\"")]
+    public void Every_character_maps_to_the_source_that_spells_it(string literal)
+    {
+        var map = Map("class C { string S = " + literal + "; }");
+        var text = map.Expression.SyntaxTree.GetText(TestContext.Current.CancellationToken);
+        var token = ((LiteralExpressionSyntax)map.Expression).Token;
+        Assert.Equal(token.ValueText, map.Value);
+
+        var previousEnd = -1;
+        for (var i = 0; i < map.Value.Length; i++)
+        {
+            // Both halves of a surrogate pair written as one \U escape share that escape's span.
+            var isLowHalf = char.IsLowSurrogate(map.Value[i]);
+            var length = char.IsHighSurrogate(map.Value[i]) ? 2 : 1;
+            var span = map.TryGetSpan(i, length);
+            Assert.NotNull(span);
+            Assert.Equal(span.Value.Start, map.TryGetSourceStart(i));
+            if (isLowHalf)
+            {
+                Assert.Equal(map.TryGetSpan(i - 1, 1), span);
+                continue;
+            }
+
+            if (previousEnd >= 0)
+            {
+                Assert.Equal(previousEnd, span.Value.Start);
+            }
+
+            previousEnd = span.Value.End;
+            var spelling = text.ToString(span.Value);
+            var decoded = literal.StartsWith("\"\"\"", StringComparison.Ordinal)
+                ? spelling
+                : SyntaxFactory.ParseToken((literal[0] == '@' ? "@\"" : "\"") + spelling + "\"").ValueText;
+            Assert.Equal(map.Value.Substring(i, length), decoded);
+        }
+
+        Assert.Null(map.TryGetSpan(-1, 1));
+        Assert.Null(map.TryGetSpan(0, 0));
+        Assert.Null(map.TryGetSpan(map.Value.Length, 1));
+        Assert.Null(map.TryGetSourceStart(-1));
+        Assert.Null(map.TryGetSourceStart(map.Value.Length));
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void Every_character_of_a_multiline_raw_string_skips_the_indentation(string newLine)
+    {
+        var literal = "\"\"\"  \n    first {A}\n\n      second {B}\n    \n    \"third\" {C}\n    \"\"\"";
+        var map = Map(("class C { string S = " + literal + "; }").Replace("\n", newLine, StringComparison.Ordinal));
+        var text = map.Expression.SyntaxTree.GetText(TestContext.Current.CancellationToken);
+        Assert.Equal(
+            "first {A}\n\n  second {B}\n\n\"third\" {C}".Replace("\n", newLine, StringComparison.Ordinal),
+            map.Value);
+
+        for (var i = 0; i < map.Value.Length; i++)
+        {
+            var span = map.TryGetSpan(i, 1);
+            Assert.NotNull(span);
+            var expected = map.Value[i] is '\r' or '\n' ? newLine : map.Value[i].ToString();
+            Assert.Equal(expected, text.ToString(span.Value));
+        }
+    }
+
     private static TemplateSourceMap Map(string source)
     {
         var cancellationToken = TestContext.Current.CancellationToken;

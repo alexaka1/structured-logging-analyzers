@@ -15,6 +15,25 @@ namespace Alexaka1.Analyzers.StructuredLogging.Tests.SourceGenerated;
 public sealed class LoggerMessageAnalyzerTests
 {
     [Theory]
+    [InlineData("message: \"Processing {|AASL0009:{orderId}|}\", level: LogLevel.Information, eventId: 1")]
+    [InlineData("level: LogLevel.Information, message: \"Processing {|AASL0009:{orderId}|}\", eventId: 1")]
+    [InlineData("eventId: 1, LogLevel.Information, message: \"Processing {|AASL0009:{orderId}|}\"")]
+    [InlineData("LogLevel.Information, \"Processing {|AASL0009:{orderId}|}\", EventId = 1, EventName = \"{name}\"")]
+    [InlineData("1, LogLevel.Information, \"{ignored}\", Message = \"Processing {|AASL0009:{orderId}|}\"")]
+    [InlineData("1, LogLevel.Information, \"Processing {|AASL0009:{orderId}|}\", SkipEnabledCheck = true")]
+    public async Task Attribute_argument_order_does_not_change_which_text_is_the_template(string arguments)
+    {
+        await AnalyzerTestHost.VerifyAsync($$"""
+                                             using Microsoft.Extensions.Logging;
+                                             static partial class Log
+                                             {
+                                                 [LoggerMessage({{arguments}})]
+                                                 static partial void Processing(ILogger logger, int orderId);
+                                             }
+                                             """);
+    }
+
+    [Theory]
     [InlineData("ILogger")]
     [InlineData("ConcreteLogger")]
     public async Task Ambiguous_logger_message_symbols_preserve_attribute_and_parameter_binding(string loggerType)
