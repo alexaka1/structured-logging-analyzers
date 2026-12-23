@@ -33,7 +33,7 @@ public sealed class LiteralSpanMapperRegressionTests
         Assert.True(LiteralSpanMapper.TryMap(model, expression, TestContext.Current.CancellationToken, out var map));
         Assert.Equal("user {userId}", map.Value);
 
-        var parsed = MessageTemplateParser.Parse(map.Value);
+        var parsed = MessageTemplateParser.Parse(map.Value, TemplateDialect.Serilog);
         var hole = Assert.Single(parsed.Properties);
         Assert.Equal("userId", hole.PropertyName);
         Assert.Equal("{{userId}}", expression.SyntaxTree.GetText(TestContext.Current.CancellationToken)

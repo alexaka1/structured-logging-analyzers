@@ -33,22 +33,6 @@ public sealed class FirstMilestoneFixPolicyTests
     }
 
     [Fact]
-    public Task AASL0012_has_no_code_fix()
-    {
-        return VerifyNoFixesAsync(
-            /*lang=csharp*/ """
-                            using Microsoft.Extensions.Logging;
-                            public static partial class Log
-                            {
-                                [{|AASL0012:LoggerMessage|}(EventId = 1, Level = LogLevel.Information, Message = "Call {http.request.method}")]
-                                public static partial void RequestStarted(ILogger logger, string method);
-                            }
-                            """,
-            "AASL0012",
-            "dotnet_code_quality.AASL.property_naming = semantic_conventions");
-    }
-
-    [Fact]
     public Task LoggerMessage_duplicate_properties_have_no_code_fix()
     {
         return VerifyNoFixesAsync(
@@ -63,11 +47,11 @@ public sealed class FirstMilestoneFixPolicyTests
             "AASL0006");
     }
 
-    private static async Task VerifyNoFixesAsync(string source, string diagnosticId, string? editorConfig = null)
+    private static async Task VerifyNoFixesAsync(string source, string diagnosticId)
     {
         foreach (var type in CodeFixProviders)
         {
-            await Infrastructure.AnalyzerTestHost.VerifyNoFixAsync(source, diagnosticId, type, editorConfig)
+            await Infrastructure.AnalyzerTestHost.VerifyNoFixAsync(source, diagnosticId, type)
                 .ConfigureAwait(false);
         }
     }

@@ -16,7 +16,12 @@ public sealed class RemoveTrailingPeriodCodeFixProvider : CodeFixProvider
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
-        var text = await context.Document.GetTextAsync(context.CancellationToken).ConfigureAwait(false);
+        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
+        if (root is null)
+        {
+            return;
+        }
+
         foreach (var diagnostic in context.Diagnostics)
         {
             if (diagnostic.Properties.TryGetValue(FixProperties.AllowRewrite, out var allow) &&
@@ -25,8 +30,7 @@ public sealed class RemoveTrailingPeriodCodeFixProvider : CodeFixProvider
                 continue;
             }
 
-            var span = diagnostic.Location.SourceSpan;
-            if (span.Length != 1 || text.ToString(span) != ".")
+            if (!TryGetChange(root, diagnostic, out _))
             {
                 continue;
             }
@@ -43,13 +47,25 @@ public sealed class RemoveTrailingPeriodCodeFixProvider : CodeFixProvider
     private static async Task<Document> ApplyAsync(Document document, Diagnostic diagnostic,
         CancellationToken cancellationToken)
     {
-        var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
-        var span = diagnostic.Location.SourceSpan;
-        if (span.Length != 1 || text.ToString(span) != ".")
+        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+        if (root is null || !TryGetChange(root, diagnostic, out var change))
         {
             return document;
         }
 
-        return document.WithText(text.WithChanges(new TextChange(span, string.Empty)));
+        var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
+        return document.WithText(text.WithChanges(change));
+    }
+
+    private static bool TryGetChange(SyntaxNode root, Diagnostic diagnostic, out TextChange change)
+    {
+        var span = diagnostic.Location.SourceSpan;
+        if (span.Length == 1 && root.SyntaxTree.GetText()[span.Start] == '.')
+        {
+            return TemplateTextRemoval.TryCreate(root, span, out change);
+        }
+
+        change = default;
+        return false;
     }
 }

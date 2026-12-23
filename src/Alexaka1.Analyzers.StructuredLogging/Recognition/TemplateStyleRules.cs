@@ -37,7 +37,8 @@ internal static class TemplateStyleRules
         PropertyHole[] positional,
         IReadOnlyList<IParameterSymbol>? templateParameters,
         IReadOnlyList<ExpressionSyntax?>? argumentExpressions,
-        AnalyzerSettings settings)
+        AnalyzerSettings settings,
+        bool renameAllTogether = false)
     {
         if (!target.TryGetMap(context.CancellationToken, out var map, out _))
         {
@@ -57,6 +58,22 @@ internal static class TemplateStyleRules
         else if (allowRewrite && argumentExpressions is not null)
         {
             SuggestFromArguments(positional.Length, argumentExpressions, style, out leafNames, out qualifiedNames);
+        }
+
+        if (renameAllTogether && positional.Length > 1)
+        {
+            // One action on the first hole renames the whole template.
+            var renameAll = leafNames is not null && Array.TrueForAll(leafNames, name => !string.IsNullOrEmpty(name))
+                ? ImmutableDictionary<string, string?>.Empty
+                    .Add(FixProperties.TemplateNames, string.Join("|", leafNames))
+                : null;
+            for (var i = 0; i < positional.Length; i++)
+            {
+                ReportHole(context, map, positional[i], Descriptors.PositionalPropertyUsed,
+                    i == 0 ? renameAll : null);
+            }
+
+            return;
         }
 
         for (var i = 0; i < positional.Length; i++)
@@ -107,7 +124,7 @@ internal static class TemplateStyleRules
         for (var i = 0; i < count; i++)
         {
             var suggested = PropertyNaming.Suggest(templateParameters[i].Name, style);
-            if (!string.IsNullOrEmpty(suggested) && !ExpressionPropertyName.IsPositionalName(suggested))
+            if (LoggerMessageParameterMapper.NamesMatch(suggested, templateParameters[i].Name))
             {
                 names[i] = ExpressionPropertyName.Uniquify(suggested, used);
             }
@@ -156,7 +173,8 @@ internal static class TemplateStyleRules
         CancellationToken cancellationToken)
     {
         var value = target.Value;
-        if (value.Length == 0 || value[value.Length - 1] != '.')
+        if (value.Length == 0 || value[value.Length - 1] != '.' ||
+            (value.Length > 1 && value[value.Length - 2] == '.'))
         {
             return;
         }
@@ -167,7 +185,7 @@ internal static class TemplateStyleRules
             return;
         }
 
-        var last = LastFragment(expression);
+        var last = LastFragment(model, expression, cancellationToken);
         var map = preferredMap;
         var mappedLastFragment = ReferenceEquals(map.Expression, last);
         if (!mappedLastFragment)
@@ -181,11 +199,6 @@ internal static class TemplateStyleRules
 
         var text = map.Value;
         if (text.Length == 0 || text[text.Length - 1] != '.')
-        {
-            return;
-        }
-
-        if (text.Length > 1 && text[text.Length - 2] == '.')
         {
             return;
         }
@@ -255,7 +268,6 @@ internal static class TemplateStyleRules
         if (allowRewrite && uniquifyDuplicates)
         {
             SuggestDuplicateNames(
-                ref target,
                 named,
                 duplicate,
                 argumentExpressions,
@@ -272,7 +284,8 @@ internal static class TemplateStyleRules
             }
 
             ImmutableDictionary<string, string?>? properties = null;
-            var allowHoleRewrite = allowRewrite && !ContainsWhitespace(named[i].PropertyName);
+            var allowHoleRewrite = allowRewrite && named[i].BindsArgument &&
+                                   !ContainsWhitespace(named[i].PropertyName);
             if (allowHoleRewrite && uniquifyDuplicates)
             {
                 properties = DuplicateFixProperties(named[i], leafNames?[i], qualifiedNames?[i]);
@@ -321,7 +334,6 @@ internal static class TemplateStyleRules
     }
 
     private static void SuggestDuplicateNames(
-        ref TemplateTarget target,
         PropertyHole[] named,
         bool[] duplicate,
         IReadOnlyList<ExpressionSyntax?>? argumentExpressions,
@@ -333,12 +345,19 @@ internal static class TemplateStyleRules
         qualifiedNames = new string?[named.Length];
         var usedPrimary = new HashSet<string>(StringComparer.Ordinal);
         var usedQualified = new HashSet<string>(StringComparer.Ordinal);
+        var kept = new HashSet<string>(StringComparer.Ordinal);
+
+        // No new name may equal a current one. One hole of each group can keep its name.
+        foreach (var hole in named)
+        {
+            usedPrimary.Add(hole.PropertyName);
+            usedQualified.Add(hole.PropertyName);
+        }
+
         for (var i = 0; i < named.Length; i++)
         {
-            if (!duplicate[i] || target.IsSpecialPlaceholder(named[i].PropertyName))
+            if (!duplicate[i])
             {
-                usedPrimary.Add(named[i].PropertyName);
-                usedQualified.Add(named[i].PropertyName);
                 continue;
             }
 
@@ -351,7 +370,9 @@ internal static class TemplateStyleRules
             var primaryRaw = !string.Equals(leaf, current, StringComparison.Ordinal)
                 ? leaf
                 : qualified;
-            var primary = ExpressionPropertyName.Uniquify(primaryRaw, usedPrimary);
+            var primary = primaryRaw == current && kept.Add(current)
+                ? current
+                : ExpressionPropertyName.Uniquify(primaryRaw, usedPrimary);
             if (primary is null)
             {
                 continue;
@@ -362,7 +383,7 @@ internal static class TemplateStyleRules
 
             if (!string.Equals(qualified, leaf, StringComparison.Ordinal) &&
                 !string.Equals(qualified, current, StringComparison.Ordinal) &&
-                !string.Equals(qualified, primary, StringComparison.Ordinal))
+                !string.Equals(qualified, primaryRaw, StringComparison.Ordinal))
             {
                 qualifiedNames[i] = ExpressionPropertyName.Uniquify(qualified, usedQualified);
             }
@@ -401,6 +422,7 @@ internal static class TemplateStyleRules
     {
         var style = settings.GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
         TemplateSourceMap? map = null;
+        string[]? suggestions = null;
         var allowRewrite = false;
         foreach (var hole in named)
         {
@@ -436,13 +458,20 @@ internal static class TemplateStyleRules
                 allowRewrite = target.ResolveAllowRewrite(context.CancellationToken) && map.AllowRewrite;
             }
 
+            suggestions ??= Array.ConvertAll(named, other => PropertyNaming.Suggest(other.PropertyName, style));
             var properties = ImmutableDictionary<string, string?>.Empty
                 .Add(FixProperties.SuggestedName, suggested)
                 .Add(FixProperties.PropertyName, hole.PropertyName)
                 .Add(FixProperties.NameLogicalStart, hole.NameStartIndex.ToString(CultureInfo.InvariantCulture))
                 .Add(FixProperties.NameLogicalLength, hole.NameLength.ToString(CultureInfo.InvariantCulture))
                 .Add(FixProperties.AllowRewrite,
-                    allowRewrite && !ContainsWhitespace(hole.PropertyName) ? "true" : "false");
+                    allowRewrite &&
+                    hole.BindsArgument &&
+                    !ContainsWhitespace(hole.PropertyName) &&
+                    !MergesWithAnotherHole(named, suggestions, hole.PropertyName, suggested) &&
+                    target.CanRenameTo(suggested)
+                        ? "true"
+                        : "false");
 
             context.ReportDiagnostic(Diagnostic.Create(
                 Descriptors.InconsistentTemplatePropertyNaming,
@@ -451,6 +480,24 @@ internal static class TemplateStyleRules
                 hole.PropertyName,
                 suggested));
         }
+    }
+
+    private static bool MergesWithAnotherHole(
+        PropertyHole[] named,
+        string[] suggestions,
+        string current,
+        string suggested)
+    {
+        for (var i = 0; i < named.Length; i++)
+        {
+            if ((suggestions[i] == suggested || named[i].PropertyName == suggested) &&
+                named[i].PropertyName != current)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Serilog treats names containing whitespace as literal text, so renaming them changes binding.
@@ -492,21 +539,22 @@ internal static class TemplateStyleRules
         return Location.Create(tree, span.Value);
     }
 
-    internal static ExpressionSyntax LastFragment(ExpressionSyntax expression)
+    private static ExpressionSyntax LastFragment(
+        SemanticModel model,
+        ExpressionSyntax expression,
+        CancellationToken cancellationToken)
     {
         while (true)
         {
-            switch (expression)
+            expression = LiteralSpanMapper.Unwrap(expression);
+            if (expression is not BinaryExpressionSyntax binary || !binary.IsKind(SyntaxKind.AddExpression))
             {
-                case ParenthesizedExpressionSyntax parenthesized:
-                    expression = parenthesized.Expression;
-                    continue;
-                case BinaryExpressionSyntax binary when binary.IsKind(SyntaxKind.AddExpression):
-                    expression = binary.Right;
-                    continue;
-                default:
-                    return expression;
+                return expression;
             }
+
+            expression = model.GetConstantValue(binary.Right, cancellationToken).Value is ""
+                ? binary.Left
+                : binary.Right;
         }
     }
 }

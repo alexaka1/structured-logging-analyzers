@@ -11,7 +11,8 @@ internal readonly struct PropertyHole
         DestructuringKind destructuring,
         string? format,
         string? alignment,
-        bool isPositional)
+        bool isPositional,
+        bool bindsArgument)
     {
         PropertyName = propertyName;
         RawText = rawText;
@@ -23,6 +24,7 @@ internal readonly struct PropertyHole
         Format = format;
         Alignment = alignment;
         IsPositional = isPositional;
+        BindsArgument = bindsArgument;
     }
 
     public string PropertyName { get; }
@@ -44,6 +46,9 @@ internal readonly struct PropertyHole
     public string? Alignment { get; }
 
     public bool IsPositional { get; }
+
+    /// <summary>False when the logging library prints the hole as text, so it consumes no argument.</summary>
+    public bool BindsArgument { get; }
 
     public bool TryGetPositionalIndex(out int index)
     {

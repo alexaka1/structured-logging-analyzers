@@ -421,7 +421,7 @@ public sealed class PackageAndPerformanceTests
 
                             await VerifySpanOverloadAndFixAsync(
                                 "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex, int userId, int orderId) { logger.Info(ex, \"{0} {1}\", userId, orderId); } }\n",
-                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex, int userId, int orderId) { logger.Info(ex, \"{UserId} {1}\", userId, orderId); } }\n",
+                                "using System;\nusing NLog;\nclass C { void M(Logger logger, Exception ex, int userId, int orderId) { logger.Info(ex, \"{UserId} {OrderId}\", userId, orderId); } }\n",
                                 "AASL0008",
                                 new RenameTemplatePropertyCodeFixProvider(),
                                 references);

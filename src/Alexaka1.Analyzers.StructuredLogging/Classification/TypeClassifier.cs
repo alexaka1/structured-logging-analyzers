@@ -4,44 +4,49 @@ namespace Alexaka1.Analyzers.StructuredLogging.Classification;
 
 internal static class TypeClassifier
 {
-    public static bool NeedsDestructuring(ITypeSymbol? type)
+    // Bounds self-referential enumerables such as `class Node : IEnumerable<Node>`.
+    private const int MaxElementDepth = 4;
+
+    public static bool NeedsDestructuring(ITypeSymbol? type) => NeedsDestructuring(type, depth: 0);
+
+    private static bool NeedsDestructuring(ITypeSymbol? type, int depth)
     {
-        if (type is null || type.TypeKind == TypeKind.Error)
+        if (type is null || type.TypeKind == TypeKind.Error || depth > MaxElementDepth)
         {
             return false;
         }
 
-        if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T &&
-            type is INamedTypeSymbol nullable &&
-            nullable.TypeArguments.Length == 1)
+        if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
         {
-            return NeedsDestructuringCore(nullable.TypeArguments[0], inspectingObjectItself: true);
+            return NeedsDestructuring(((INamedTypeSymbol)type).TypeArguments[0], depth);
         }
 
-        if (type is INamedTypeSymbol named &&
-            named.OriginalDefinition.SpecialType == SpecialType.None &&
-            named.MetadataName == "Dictionary`2" &&
-            named.ContainingNamespace is
-            {
-                Name: "Generic",
-                ContainingNamespace:
-                {
-                    Name: "Collections",
-                    ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }
-                }
-            } &&
-            named.TypeArguments.Length == 2)
+        if (type is INamedTypeSymbol { TypeArguments.Length: 2 } named && IsDictionary(named))
         {
-            return NeedsDestructuringCore(named.TypeArguments[0], inspectingObjectItself: true);
+            return NeedsDestructuring(named.TypeArguments[0], depth + 1);
         }
 
-        if (TryGetEnumerableElement(type, out var element))
+        if (type is IArrayTypeSymbol array)
         {
-            return NeedsDestructuringCore(element, inspectingObjectItself: true);
+            return NeedsDestructuring(array.ElementType, depth + 1);
         }
 
-        return NeedsDestructuringCore(type, inspectingObjectItself: true);
+        return TryGetEnumerableElement(type, out var element)
+            ? NeedsDestructuring(element, depth + 1)
+            : NeedsDestructuringCore(type, inspectingObjectItself: true);
     }
+
+    private static bool IsDictionary(INamedTypeSymbol type) =>
+        type.MetadataName == "Dictionary`2" &&
+        type.ContainingNamespace is
+        {
+            Name: "Generic",
+            ContainingNamespace:
+            {
+                Name: "Collections",
+                ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }
+            }
+        };
 
     private static bool NeedsDestructuringCore(ITypeSymbol type, bool inspectingObjectItself)
     {
@@ -52,7 +57,8 @@ internal static class TypeClassifier
 
         if (IsPredefinedNumeric(type) ||
             type.SpecialType == SpecialType.System_String ||
-            IsGuid(type))
+            IsGuid(type) ||
+            IsSerilogScalarClass(type))
         {
             return false;
         }
@@ -61,12 +67,6 @@ internal static class TypeClassifier
             or TypeKind.Pointer or TypeKind.Delegate)
         {
             return false;
-        }
-
-        if (type.TypeKind == TypeKind.Array)
-        {
-            return type is IArrayTypeSymbol array &&
-                   NeedsDestructuringCore(array.ElementType, inspectingObjectItself: true);
         }
 
         if (type.TypeKind != TypeKind.Class)
@@ -104,6 +104,16 @@ internal static class TypeClassifier
         return type.Name == "Guid" &&
                type.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
     }
+
+    // Serilog logs reflection members and delegates as scalars even with `@`.
+    private static bool IsSerilogScalarClass(ITypeSymbol type) =>
+        type.SpecialType is SpecialType.System_Delegate or SpecialType.System_MulticastDelegate ||
+        (type.Name == "MemberInfo" &&
+         type.ContainingNamespace is
+         {
+             Name: "Reflection",
+             ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }
+         });
 
     private static bool IsPredefinedNumeric(ITypeSymbol type)
     {

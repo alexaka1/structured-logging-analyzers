@@ -13,7 +13,7 @@ internal static class PropertyNaming
 
         if (style == PropertyNamingStyle.SemanticConventions)
         {
-            return ToSemanticConventions(propertyName);
+            return KeepIfNotName(propertyName, ToSemanticConventions(propertyName));
         }
 
         if (IsAlreadyFormatted(propertyName, style))
@@ -27,17 +27,38 @@ internal static class PropertyNaming
             return propertyName;
         }
 
-        switch (style)
+        var suggested = style switch
         {
-            case PropertyNamingStyle.CamelCase:
-                return ToCamel(words);
-            case PropertyNamingStyle.SnakeCase:
-                return Join(words, '_');
-            case PropertyNamingStyle.ElasticNaming:
-                return Join(words, '.');
-            default:
-                return ToPascal(words);
+            // Single-letter words merge into an acronym (`point_x_y` -> `PointXY`), so split
+            // the result once more to reach a name the rule itself accepts.
+            PropertyNamingStyle.CamelCase => ToCamel(SplitWords(ToCamel(words))),
+            PropertyNamingStyle.SnakeCase => Join(words, '_'),
+            PropertyNamingStyle.ElasticNaming => Join(words, '.'),
+            _ => ToPascal(SplitWords(ToPascal(words)))
+        };
+
+        return KeepIfNotName(propertyName, suggested);
+    }
+
+    // Serilog would print the suggested hole as text (`_2fa` must not become `2fa`).
+    private static string KeepIfNotName(string propertyName, string suggested) =>
+        EveryPartIsName(suggested) ? suggested : propertyName;
+
+    /// <summary>Serilog requires every dotted part of a hole name to be present and not start with a digit.</summary>
+    public static bool EveryPartIsName(string name)
+    {
+        var atPartStart = true;
+        foreach (var c in name)
+        {
+            if (atPartStart && (c == '.' || char.IsDigit(c)))
+            {
+                return false;
+            }
+
+            atPartStart = c == '.';
         }
+
+        return !atPartStart;
     }
 
     public static string SuggestFromExpression(string raw, PropertyNamingStyle style)
@@ -283,6 +304,10 @@ internal static class PropertyNaming
         }
     }
 
+    // The final `s` in `URLs` or `UserIDs` belongs to the acronym.
+    private static bool IsPluralAcronymEnd(string name, int index) =>
+        name[index] == 's' && (index + 1 == name.Length || !char.IsLetterOrDigit(name[index + 1]));
+
     internal static List<string> SplitWords(string name, bool asciiOnly = false)
     {
         var words = new List<string>();
@@ -313,7 +338,8 @@ internal static class PropertyNaming
                 var lowerToUpper = char.IsLower(prev) && char.IsUpper(c);
                 var digitToUpper = char.IsDigit(prev) && char.IsUpper(c);
                 var acronymBoundary =
-                    char.IsUpper(prev) && char.IsUpper(c) && char.IsLetter(next) && char.IsLower(next);
+                    char.IsUpper(prev) && char.IsUpper(c) && char.IsLetter(next) && char.IsLower(next) &&
+                    !IsPluralAcronymEnd(name, i + 1);
                 if (lowerToUpper || digitToUpper || acronymBoundary)
                 {
                     Flush();

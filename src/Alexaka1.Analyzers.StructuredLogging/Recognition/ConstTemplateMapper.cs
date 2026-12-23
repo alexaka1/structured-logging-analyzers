@@ -165,6 +165,14 @@ internal struct TemplateTarget
         return LoggerMessageParameterMapper.IsSpecialPlaceholder(_parameters, propertyName);
     }
 
+    /// <summary>[LoggerMessage] holes bind to parameters by name, so a rename must keep matching one.</summary>
+    public bool CanRenameTo(string name)
+    {
+        return _known is null || _method is null ||
+               LoggerMessageParameterMapper.FindByPlaceholder(
+                   LoggerMessageParameterMapper.Classify(_method, _known), name) is not null;
+    }
+
     public ImmutableArray<IParameterSymbol>? GetLoggerMessageTemplateParameters()
     {
         if (_known is null || _method is null)
@@ -367,7 +375,7 @@ internal static class ConstTemplateMapper
     {
         constSymbol = null!;
         literal = null!;
-        expression = Unwrap(expression);
+        expression = LiteralSpanMapper.Unwrap(expression);
         var symbol = model.GetSymbolInfo(expression, cancellationToken).Symbol;
         if (symbol is not IFieldSymbol field || !field.IsConst || field.Type.SpecialType != SpecialType.System_String)
         {
@@ -515,23 +523,5 @@ internal static class ConstTemplateMapper
         }
 
         return false;
-    }
-
-    private static ExpressionSyntax Unwrap(ExpressionSyntax expression)
-    {
-        while (true)
-        {
-            switch (expression)
-            {
-                case ParenthesizedExpressionSyntax parenthesized:
-                    expression = parenthesized.Expression;
-                    continue;
-                case CastExpressionSyntax cast:
-                    expression = cast.Expression;
-                    continue;
-                default:
-                    return expression;
-            }
-        }
     }
 }

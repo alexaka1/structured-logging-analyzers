@@ -546,7 +546,8 @@ internal static class AnalyzerTestHost
                     continue;
                 }
 
-                var holeCount = MessageTemplateParser.Parse(literal.Token.ValueText).Properties.Length;
+                var holeCount = MessageTemplateParser.Parse(literal.Token.ValueText, TemplateDialect.Serilog).Properties
+                    .Length;
                 Assert.Equal(holeCount, arguments.Count - templateIndex - 1);
                 checkedInvocations++;
                 break;

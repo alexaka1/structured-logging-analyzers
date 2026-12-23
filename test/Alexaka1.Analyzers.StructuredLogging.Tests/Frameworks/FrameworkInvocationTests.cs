@@ -46,7 +46,8 @@ public sealed class FrameworkInvocationTests
                                                              {
                                                                  public A(ILogger<A> log)
                                                                  {
-                                                                     log.ZLogInformation("{|AASL0009:{myProperty}|}", 1);
+                                                                     // ZLogger 1.x throws on named holes, so renaming advice would be wrong.
+                                                                     log.ZLogInformation("{0} {0}{|AASL0011:.|}", 1);
                                                                  }
                                                              }
                                                              """);
@@ -64,7 +65,7 @@ public sealed class FrameworkInvocationTests
                                                                  void M(ILogger<A> log, Exception ex, int p)
                                                                  {
                                                                      log.ZLogInformation("Done{|AASL0011:.|}");
-                                                                     log.ZLogInformation("{|AASL0008:{0}|}");
+                                                                     log.ZLogInformation("{0}", p);
                                                                      log.ZLogInformation({|AASL0007:$"{p}"|});
                                                                      log.ZLogError(ex, "Failed{|AASL0011:.|}");
                                                                  }

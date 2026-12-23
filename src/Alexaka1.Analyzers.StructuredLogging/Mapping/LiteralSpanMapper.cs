@@ -236,7 +236,7 @@ internal static class LiteralSpanMapper
         return false;
     }
 
-    private static ExpressionSyntax Unwrap(ExpressionSyntax expression)
+    internal static ExpressionSyntax Unwrap(ExpressionSyntax expression)
     {
         while (true)
         {
@@ -247,6 +247,10 @@ internal static class LiteralSpanMapper
                     continue;
                 case CastExpressionSyntax cast:
                     expression = cast.Expression;
+                    continue;
+                case PostfixUnaryExpressionSyntax suppression
+                    when suppression.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                    expression = suppression.Operand;
                     continue;
                 default:
                     return expression;
@@ -576,18 +580,7 @@ internal static class LiteralSpanMapper
 
     private static bool IsRaw(string source)
     {
-        var i = 0;
-        if (i < source.Length && source[i] == '@')
-        {
-            i++;
-        }
-
-        if (i + 2 >= source.Length || source[i] != '"' || source[i + 1] != '"' || source[i + 2] != '"')
-        {
-            return false;
-        }
-
-        return true;
+        return source.StartsWith("\"\"\"", StringComparison.Ordinal);
     }
 
     private static MappedChar[] MapRegular(string source, int spanStart, string value)
@@ -748,11 +741,6 @@ internal static class LiteralSpanMapper
     private static bool TryMapRaw(string source, int spanStart, string value, out MappedChar[] map)
     {
         var i = 0;
-        if (i < source.Length && source[i] == '@')
-        {
-            i++;
-        }
-
         while (i < source.Length && source[i] == '$')
         {
             i++;
@@ -771,11 +759,20 @@ internal static class LiteralSpanMapper
             return false;
         }
 
-        var multiline = TryReadNewLine(source, ref i);
+        // Only whitespace may follow the opening quotes of a multiline raw string.
+        var firstLineEnd = i;
+        while (firstLineEnd < source.Length && source[firstLineEnd] is (' ' or '\t'))
+        {
+            firstLineEnd++;
+        }
+
+        var multiline = TryReadNewLine(source, ref firstLineEnd);
         if (!multiline)
         {
             return TryMapSingleLineRaw(source, spanStart, value, quoteCount, i, out map);
         }
+
+        i = firstLineEnd;
 
         var closingQuoteStart = source.Length - quoteCount;
         if (closingQuoteStart < i)

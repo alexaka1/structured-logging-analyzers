@@ -1,4 +1,8 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+using Alexaka1.Analyzers.StructuredLogging.Parsing;
 
 namespace Alexaka1.Analyzers.StructuredLogging.Recognition;
 
@@ -7,14 +11,10 @@ internal static class PropertyArgumentMapper
     public static ExpressionSyntax?[] ArgumentsForNamedHoles(
         IReadOnlyList<BoundTemplateArgument> arguments,
         BoundTemplateArgument template,
-        int holeCount)
+        PropertyHole[] holes)
     {
-        if (holeCount == 0)
-        {
-            return Array.Empty<ExpressionSyntax?>();
-        }
-
-        if (holeCount == 1 &&
+        if (holes.Length == 1 &&
+            holes[0].BindsArgument &&
             arguments.Count == 2 &&
             arguments[0].Ordinal == template.Ordinal &&
             arguments[1].Ordinal > template.Ordinal &&
@@ -24,14 +24,29 @@ internal static class PropertyArgumentMapper
         }
 
         var later = CollectLaterArguments(arguments, template);
-        var result = new ExpressionSyntax?[holeCount];
-        for (var i = 0; i < holeCount; i++)
+        var result = new ExpressionSyntax?[holes.Length];
+        var argumentIndex = 0;
+        for (var i = 0; i < holes.Length; i++)
         {
-            result[i] = ArgumentAt(later, i);
+            if (holes[i].BindsArgument)
+            {
+                result[i] = ArgumentAt(later, argumentIndex++);
+            }
         }
 
         return result;
     }
+
+    /// <summary>True when the values are one opaque params array, whose elements are not visible in source.</summary>
+    public static bool IsOpaqueParamsArray(
+        IReadOnlyList<BoundTemplateArgument> arguments,
+        BoundTemplateArgument template) => IsOpaqueParamsArray(CollectLaterArguments(arguments, template));
+
+    private static bool IsOpaqueParamsArray(List<BoundTemplateArgument> later) =>
+        later.Count == 1 &&
+        later[0].Parameter.IsParams &&
+        !later[0].ExpandedParamsElement &&
+        GetArrayElements(later[0].Expression).Count == 0;
 
     public static ExpressionSyntax?[] ArgumentsForPositionalNames(
         IReadOnlyList<BoundTemplateArgument> arguments,
@@ -40,12 +55,8 @@ internal static class PropertyArgumentMapper
     {
         var later = CollectLaterArguments(arguments, template);
         var result = new ExpressionSyntax?[holeCount];
-        if (later.Count == 1 &&
-            later[0].Parameter.IsParams &&
-            !later[0].ExpandedParamsElement &&
-            GetArrayElements(later[0].Expression).Count == 0)
+        if (IsOpaqueParamsArray(later))
         {
-            // Params array passed as a single variable: holes bind to elements, not the array.
             return result;
         }
 
@@ -122,6 +133,12 @@ internal static class PropertyArgumentMapper
         var elements = new List<ExpressionSyntax>();
         switch (expression)
         {
+            // Not casts: a user-defined conversion can produce a different array.
+            case ParenthesizedExpressionSyntax parenthesized:
+                return GetArrayElements(parenthesized.Expression);
+            case PostfixUnaryExpressionSyntax suppression
+                when suppression.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                return GetArrayElements(suppression.Operand);
             case ArrayCreationExpressionSyntax array when array.Initializer != null:
                 foreach (var item in array.Initializer.Expressions)
                 {
