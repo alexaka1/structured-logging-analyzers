@@ -89,7 +89,7 @@ public sealed class UnsafeRewriteTests
     [InlineData("""var n = 1; Log.Error("{A} {Ex}", n, {|AASL0005:(n = 2) > 1 ? ex : ex.InnerException|});""", null)]
     [InlineData("""int n; Log.Error("{A} {Ex}", n = 1, {|AASL0005:(n = 2) > 1 ? ex : ex.InnerException|});""", null)]
     [InlineData(
-        """var e = ex; Log.Error<Func<string>, Exception>("{A} {Ex}", () => e.Message, {|AASL0005:e = ex.InnerException!|});""",
+        """var e = ex; Log.Error("{A} {Ex}", (Func<string>)(() => e.Message), {|AASL0005:e = ex.InnerException!|});""",
         null)]
     [InlineData("""Log.Error("{A} {Ex}", count++, {|AASL0005:ex|});""", """Log.Error(ex, "{A}", count++);""")]
     [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:ex.GetBaseException()|});""",
