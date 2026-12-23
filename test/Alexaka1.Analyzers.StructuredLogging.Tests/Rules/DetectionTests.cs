@@ -70,6 +70,11 @@ public sealed class DetectionTests
     public Task Reserved_source_context_name_is_not_suggested() =>
         VerifyStatementAsync("""LogContext.PushProperty("source_context", text);""");
 
+    // NLog accepts `{Elapsed (ms)}`, which this parser does not, so the values cannot be matched to holes.
+    [Fact]
+    public Task Values_are_not_matched_after_an_unrecognized_hole() => VerifyStatementAsync(
+        """nlog.Info("{Elapsed (ms)} {@User} {Status}", id, user, 200);""");
+
     [Fact]
     public Task Hyphenated_names_are_holes_in_nlog() => VerifyStatementAsync(
         """nlog.Info("{|AASL0009:{user-id}|} {|AASL0002:{User}|} {Count}", id, user, 5);""");

@@ -268,7 +268,6 @@ internal static class TemplateStyleRules
         if (allowRewrite && uniquifyDuplicates)
         {
             SuggestDuplicateNames(
-                ref target,
                 named,
                 duplicate,
                 argumentExpressions,
@@ -335,7 +334,6 @@ internal static class TemplateStyleRules
     }
 
     private static void SuggestDuplicateNames(
-        ref TemplateTarget target,
         PropertyHole[] named,
         bool[] duplicate,
         IReadOnlyList<ExpressionSyntax?>? argumentExpressions,

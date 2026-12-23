@@ -168,7 +168,7 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
         bool HasOwnLogger(ParameterListSyntax parameters) => parameters.Parameters.Any(parameter =>
             parameter.Type is not null &&
             TryGetLoggerCategory(model, parameter.Type, cancellationToken, out var own) &&
-            SymbolEqualityComparer.Default.Equals(own, containingNamed));
+            SymbolEqualityComparer.Default.Equals(own.OriginalDefinition, containingNamed));
     }
 
     private static IEnumerable<TypeSyntax> LoggerCategoryTypes(

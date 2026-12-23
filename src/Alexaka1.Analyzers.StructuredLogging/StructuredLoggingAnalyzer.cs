@@ -314,17 +314,20 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         if (!classifier.IsZLogger(method))
         {
             var dialect = classifier.GetDialect(method);
+            var parsed = MessageTemplateParser.Parse(map.Value, dialect);
             AnalyzeTemplateRules(
                 context,
                 template,
                 arguments,
-                MessageTemplateParser.Parse(map.Value, dialect),
+                parsed,
                 ref target,
                 map,
                 GetSettings(invocation.SyntaxTree, context.Options, settingsCache),
                 regexCache,
                 classifier.SupportsDestructuringOperator(method),
-                argumentsAreValues: !isDefine,
+                // An unrecognized hole can consume an argument, so later ones cannot be matched to holes.
+                argumentsAreValues: !isDefine &&
+                                    !(dialect == TemplateDialect.MicrosoftOrNLog && parsed.HasUnrecognizedHole),
                 // NLog formats a template as positional when its first hole is, so renaming one hole at a
                 // time would break the others.
                 renameAllTogether: LoggingInvocationClassifier.IsNLogType(method.ContainingType));

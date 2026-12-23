@@ -670,7 +670,9 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             }
 
             // Both can have side effects, so their order is observable.
-            if (exceptionRunsCode && RunsCode(arguments[i].Expression))
+            if (exceptionRunsCode &&
+                (RunsCode(arguments[i].Expression) ||
+                 ReadsMemberOfSharedValue(model, arguments[i].Expression, exceptionArgument.Expression)))
             {
                 return true;
             }
@@ -754,6 +756,35 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 reader.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(name =>
                     name.Identifier.ValueText == member.Name &&
                     SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, member)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // `errors.Count` can change when `errors.Dequeue()` runs first.
+    private static bool ReadsMemberOfSharedValue(
+        SemanticModel model,
+        ExpressionSyntax crossed,
+        ExpressionSyntax exception)
+    {
+        if (!crossed.DescendantNodesAndSelf().Any(node => node is MemberAccessExpressionSyntax
+                or ElementAccessExpressionSyntax or ConditionalAccessExpressionSyntax))
+        {
+            return false;
+        }
+
+        foreach (var name in crossed.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        {
+            if (model.GetSymbolInfo(name).Symbol is
+                {
+                    Kind: SymbolKind.Local or SymbolKind.Parameter or SymbolKind.Field or SymbolKind.Property
+                } value &&
+                exception.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(other =>
+                    other.Identifier.ValueText == value.Name &&
+                    SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(other).Symbol, value)))
             {
                 return true;
             }

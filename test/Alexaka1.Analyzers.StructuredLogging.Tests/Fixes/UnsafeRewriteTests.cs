@@ -73,6 +73,9 @@ public sealed class UnsafeRewriteTests
         "Log.Error(ex, \"\"\"Failed \"x\" \"\"\");")]
     [InlineData("""Log.Error("{A} {Ex}", id, {|AASL0005:Make()|});""", """Log.Error(Make(), "{A}", id);""")]
     [InlineData("""Log.Error("{A} {Ex}", Next(), {|AASL0005:Make()|});""", null)]
+    [InlineData(
+        """var q = new System.Collections.Generic.Queue<Exception>(); Log.Error("{A} {Ex}", q.Count, {|AASL0005:q.Dequeue()|});""",
+        null)]
     [InlineData("""mel.LogError("{A} {Ex}", names, {|AASL0005:ex|});""", null)]
     [InlineData("""nlog.Error("{A} {Ex}", names, {|AASL0005:ex|});""", null)]
     [InlineData("""mel.LogError("{Id, 5} {Ex}", id, {|AASL0005:ex|});""",
