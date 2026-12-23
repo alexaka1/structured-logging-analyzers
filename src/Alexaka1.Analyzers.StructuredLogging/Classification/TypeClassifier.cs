@@ -21,9 +21,10 @@ internal static class TypeClassifier
             return NeedsDestructuring(((INamedTypeSymbol)type).TypeArguments[0], depth);
         }
 
-        if (type is INamedTypeSymbol { TypeArguments.Length: 2 } named && IsDictionary(named))
+        if (type is INamedTypeSymbol { TypeArguments.Length: 2 } named && IsDictionaryOrPair(named))
         {
-            return NeedsDestructuring(named.TypeArguments[0], depth + 1);
+            return NeedsDestructuring(named.TypeArguments[0], depth + 1) ||
+                   NeedsDestructuring(named.TypeArguments[1], depth + 1);
         }
 
         if (type is IArrayTypeSymbol array)
@@ -36,8 +37,8 @@ internal static class TypeClassifier
             : NeedsDestructuringCore(type, inspectingObjectItself: true);
     }
 
-    private static bool IsDictionary(INamedTypeSymbol type) =>
-        type.MetadataName == "Dictionary`2" &&
+    private static bool IsDictionaryOrPair(INamedTypeSymbol type) =>
+        type.MetadataName is "Dictionary`2" or "KeyValuePair`2" &&
         type.ContainingNamespace is
         {
             Name: "Generic",

@@ -205,10 +205,16 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             AnalyzeForContext(context, invocation);
         }
 
-        if (LoggingInvocationClassifier.IsSerilogPushProperty(method))
+        if (classifier.IsSerilogContextProperty(method))
         {
             var pushSettings = GetSettings(invocation.SyntaxTree, context.Options, settingsCache);
             AnalyzeContextProperty(context, invocation, method, pushSettings, regexCache);
+        }
+
+        if (classifier.IsStringScope(method))
+        {
+            AnalyzeStringScope(context, invocation);
+            return;
         }
 
         BoundTemplateArgument? templateOpt = null;
@@ -310,8 +316,11 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
 
         var target = TemplateTarget.FromMap(map, template.Expression, allowRewrite: true);
 
-        // ZLogger 1.x accepts only numeric holes and throws on named ones, so no hole rule applies.
-        if (!classifier.IsZLogger(method))
+        // ZLogger 1.x accepts only numeric holes and throws on named ones. NLog overloads without values
+        // print the message verbatim. No hole rule applies to either.
+        var isNLog = LoggingInvocationClassifier.IsNLogType(method.ContainingType);
+        if (!classifier.IsZLogger(method) &&
+            !(isNLog && template.Parameter.Ordinal == method.Parameters.Length - 1))
         {
             var dialect = classifier.GetDialect(method);
             var parsed = MessageTemplateParser.Parse(map.Value, dialect);
@@ -330,7 +339,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                                     !(dialect == TemplateDialect.MicrosoftOrNLog && parsed.HasUnrecognizedHole),
                 // NLog formats a template as positional when its first hole is, so renaming one hole at a
                 // time would break the others.
-                renameAllTogether: LoggingInvocationClassifier.IsNLogType(method.ContainingType));
+                renameAllTogether: isNLog);
         }
 
         TemplateStyleRules.AnalyzeTrailingPeriod(
@@ -514,7 +523,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             }
 
             var type = context.SemanticModel.GetTypeInfo(expression, context.CancellationToken).Type;
-            var isAnonymous = expression is AnonymousObjectCreationExpressionSyntax;
+            var isAnonymous = type is { IsAnonymousType: true };
             if (!isAnonymous && !TypeClassifier.NeedsDestructuring(type))
             {
                 continue;
@@ -579,6 +588,17 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             if (argument.Ordinal <= template.Ordinal)
             {
                 continue;
+            }
+
+            if (argument.Parameter.IsParams && !argument.ExpandedParamsElement)
+            {
+                foreach (var element in PropertyArgumentMapper.GetArrayElements(argument.Expression))
+                {
+                    if (IsExceptionValue(context, element, exceptionType))
+                    {
+                        return element;
+                    }
+                }
             }
 
             if (IsExceptionValue(context, argument.Expression, exceptionType))
@@ -646,6 +666,28 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    private static void AnalyzeStringScope(SyntaxNodeAnalysisContext context, InvocationExpressionSyntax invocation)
+    {
+        if (invocation.ArgumentList.Arguments.Count != 1)
+        {
+            return;
+        }
+
+        // A string variable can be a deliberate opaque scope; text assembled in place never is.
+        var state = invocation.ArgumentList.Arguments[0].Expression;
+        var text = LiteralSpanMapper.Unwrap(state);
+        if ((text is not InterpolatedStringExpressionSyntax && !text.IsKind(SyntaxKind.AddExpression)) ||
+            state.ContainsDiagnostics ||
+            IsCompileTimeConstant(context.SemanticModel, state, context.CancellationToken))
+        {
+            return;
+        }
+
+        context.ReportDiagnostic(Diagnostic.Create(
+            Descriptors.TemplateIsNotCompileTimeConstant,
+            state.GetLocation()));
+    }
+
     private static void AnalyzeContextProperty(
         SyntaxNodeAnalysisContext context,
         InvocationExpressionSyntax invocation,
@@ -663,7 +705,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         var hasDestructureArgument = false;
         foreach (var bound in boundArguments)
         {
-            if (bound.Parameter.Name == "name")
+            if (bound.Parameter.Name is "name" or "propertyName")
             {
                 nameArgument = bound;
             }
@@ -754,7 +796,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     // The author of an open type parameter does not choose the category, so it cannot be wrong here.
     private static bool IsMismatchedCategory(INamedTypeSymbol containing, ITypeSymbol category) =>
         category.TypeKind is not (TypeKind.Error or TypeKind.TypeParameter) &&
-        !SymbolEqualityComparer.Default.Equals(containing, category.OriginalDefinition) &&
+        !SymbolEqualityComparer.Default.Equals(containing, category) &&
         containing.ToDisplayString() != category.ToDisplayString();
 
     // `new Worker(Log.ForContext<Worker>())` creates the logger for the object that receives it.
@@ -849,7 +891,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (SymbolEqualityComparer.Default.Equals(containing, typeArgument.OriginalDefinition))
+            if (SymbolEqualityComparer.Default.Equals(containing, typeArgument))
             {
                 // The type has its own logger; the others are there to be passed on.
                 return;

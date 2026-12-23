@@ -128,7 +128,7 @@ internal static class PropertyArgumentMapper
         return later[holeIndex].Expression;
     }
 
-    private static List<ExpressionSyntax> GetArrayElements(ExpressionSyntax expression)
+    internal static List<ExpressionSyntax> GetArrayElements(ExpressionSyntax expression)
     {
         var elements = new List<ExpressionSyntax>();
         switch (expression)

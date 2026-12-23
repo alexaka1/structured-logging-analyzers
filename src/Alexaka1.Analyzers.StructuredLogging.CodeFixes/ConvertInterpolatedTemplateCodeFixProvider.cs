@@ -174,6 +174,8 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
                 .Replace(argument, newTemplateArgument)
                 .InsertRange(templateIndex + 1, valueExpressions.Select(SyntaxFactory.Argument))));
         if (RewrittenInvocation.Bind(model, invocation, updatedInvocation, cancellationToken) is not { } bound ||
+            // NLog's obsolete `Error(string message, Exception exception)` leaves the hole empty.
+            IsException(bound.Method.OriginalDefinition.Parameters.Last().Type) ||
             bound.ReplacesParamsArray(cancellationToken))
         {
             return null;
@@ -193,6 +195,12 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
 
         return updatedInvocation;
     }
+
+    private static bool IsException(ITypeSymbol type) => type is
+    {
+        Name: "Exception",
+        ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }
+    };
 
     private static bool HasOuterComment(InterpolationSyntax interpolation)
     {
