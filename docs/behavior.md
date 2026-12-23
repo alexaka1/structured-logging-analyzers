@@ -127,7 +127,10 @@ parameter. In `Audit(string template, int eventId, params object[] values)`,
 When overload resolution fails in half-written code, candidate methods are
 only used when their bound template expression is clearly a string. This
 keeps diagnostics on a recognizable string template without treating an
-unresolved value argument as the template.
+unresolved value argument as the template. A candidate is also skipped when an
+argument before the template cannot convert to its parameter, so the template of
+`LogInformation("User {Name} {Count}", name, unresolved)` is not taken for an
+`EventId`.
 
 Explicit `params` arrays are unpacked when their elements are available in
 source, including C# collection expressions without spread elements. Expanded
@@ -189,7 +192,10 @@ find an override of `Object.ToString()`, with these exceptions:
 - `Dictionary<TKey,TValue>` and `KeyValuePair<TKey,TValue>` inspect both type
   arguments, which also covers other dictionary types
 - reflection members and delegates, which Serilog logs as scalars
-- interfaces, structs, type parameters, and error types are not flagged
+- interfaces, abstract classes, structs, type parameters, and error types are
+  not flagged. The value behind an interface or abstract class, such as
+  `System.Net.EndPoint`, has another type at runtime, which often overrides
+  `ToString()`. A concrete class that derives from an abstract one is flagged.
 - an anonymous object reports AASL0001 instead
 
 ## Naming
@@ -235,9 +241,13 @@ compiler can bind the type. Type parameters are skipped because the caller or
 derived type chooses the category. Type arguments of the containing type are
 compared, so `ILogger<Repo<int>>` in `Repo<T>` is a mismatch.
 
-A logger meant for another object is not a mismatch: `ForContext<Worker>()`
-passed directly to `new Worker(...)` is skipped, and so are the other
-`ILogger<T>` parameters of a constructor that also takes a correct logger.
+A logger meant for another object is not a mismatch. These are skipped:
+
+- `ForContext<Worker>()` passed directly to `new Worker(...)`
+- an `ILogger<Worker>` parameter of a type that passes an `ILogger<Worker>` to
+  `new Worker(...)`
+- the other `ILogger<T>` parameters of a constructor that also takes a correct
+  logger
 
 ## Parser
 

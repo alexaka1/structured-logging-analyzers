@@ -64,7 +64,8 @@ internal static class TypeClassifier
             return false;
         }
 
-        if (type.TypeKind != TypeKind.Class)
+        // The runtime type of an interface or abstract class is unknown and often has a useful ToString().
+        if (type.TypeKind != TypeKind.Class || (inspectingObjectItself && type.IsAbstract))
         {
             return false;
         }

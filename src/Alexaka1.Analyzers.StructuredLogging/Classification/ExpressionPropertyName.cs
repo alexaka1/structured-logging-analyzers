@@ -93,7 +93,8 @@ internal static class ExpressionPropertyName
                 part = part.Substring(3);
             }
 
-            builder.Append(part);
+            // Keeps the word boundary of a member in camelCase.
+            builder.Append(i == 0 || part.Length == 0 ? part : char.ToUpperInvariant(part[0]) + part.Substring(1));
         }
 
         return builder.ToString();

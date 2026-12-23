@@ -10,4 +10,11 @@ Stop more code fixes from breaking code or changing log output:
 - `AASL0008` and `AASL0009` renames in `[LoggerMessage]` always keep the same parameter.
 - `AASL0003`, `AASL0005`, and `AASL0007` offer no fix while the arguments contain syntax errors, and `AASL0010` ignores names with a missing closing quote.
 
-`AASL0001` no longer reports lambdas.
+- Fix All for `AASL0007` converts every call in one go, and names taken from camelCase members keep their words apart, as in `{OriginFullSync}`.
+
+Remove false positives:
+
+- `AASL0001` no longer reports lambdas.
+- `AASL0002` and `AASL0003` no longer report values declared as an abstract class, such as `System.Net.EndPoint`.
+- `AASL0004` no longer reports an `ILogger<Worker>` that the type passes to `new Worker(...)`.
+- `AASL0007` no longer reports a logged value while another argument of the call does not compile.

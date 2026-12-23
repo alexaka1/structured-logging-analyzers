@@ -243,7 +243,14 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                     out var candidateArguments);
                 if (candidateTemplate is null ||
                     !IsClearlyString(context.SemanticModel, candidateTemplate.Value.Expression,
-                        context.CancellationToken))
+                        context.CancellationToken) ||
+                    // `LogInformation(EventId, string, ...)` would take the template for the event ID.
+                    candidateArguments.Exists(argument =>
+                        argument.Ordinal < candidateTemplate.Value.Ordinal &&
+                        context.SemanticModel.GetTypeInfo(argument.Expression, context.CancellationToken).Type is
+                            { TypeKind: not TypeKind.Error } &&
+                        !context.SemanticModel.ClassifyConversion(argument.Expression, argument.Parameter.Type)
+                            .IsImplicit))
                 {
                     continue;
                 }
@@ -898,7 +905,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (IsMismatchedCategory(containing, typeArgument))
+            if (IsMismatchedCategory(containing, typeArgument) &&
+                !IsPassedToCreatedObject(context, parameterList, type, typeArgument))
             {
                 (mismatches ??= new List<Location>()).Add(parameter.Type.GetLocation());
             }
@@ -913,6 +921,29 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         {
             context.ReportDiagnostic(Diagnostic.Create(Descriptors.ContextualLoggerMismatch, location));
         }
+    }
+
+    // `Parser Create() => new Parser(_logger)` needs an `ILogger<Parser>`.
+    private static bool IsPassedToCreatedObject(
+        SyntaxNodeAnalysisContext context,
+        ParameterListSyntax parameterList,
+        ITypeSymbol loggerType,
+        ITypeSymbol category)
+    {
+        var model = context.SemanticModel;
+        foreach (var node in parameterList.FirstAncestorOrSelf<TypeDeclarationSyntax>()!.DescendantNodes())
+        {
+            if (node is BaseObjectCreationExpressionSyntax { ArgumentList.Arguments: { Count: > 0 } arguments } &&
+                SymbolEqualityComparer.Default.Equals(
+                    model.GetTypeInfo(node, context.CancellationToken).Type, category) &&
+                arguments.Any(argument => SymbolEqualityComparer.Default.Equals(
+                    model.GetTypeInfo(argument.Expression, context.CancellationToken).Type, loggerType)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // A wrapper that declares its own template parameter is checked at its call sites instead.

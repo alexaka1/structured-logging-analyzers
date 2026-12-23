@@ -6,6 +6,7 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 using Alexaka1.Analyzers.StructuredLogging.Classification;
 using Alexaka1.Analyzers.StructuredLogging.Configuration;
@@ -56,7 +57,7 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
 
             if (!TryBuild(interpolated, model, style, ExpressionPropertyName.Kind.Leaf,
                     out var leafTemplate, out var values, context.CancellationToken) ||
-                TryRewriteInvocation(interpolated, model, leafTemplate, values, context.CancellationToken) is null)
+                !CanRewriteInvocation(interpolated, model, leafTemplate, values, context.CancellationToken))
             {
                 continue;
             }
@@ -101,10 +102,8 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
         }
 
         var node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
-        var interpolated = node as InterpolatedStringExpressionSyntax;
-        var argument = interpolated?.FirstAncestorOrSelf<ArgumentSyntax>();
-        var invocation = argument?.FirstAncestorOrSelf<InvocationExpressionSyntax>();
-        if (interpolated is null || argument is null || invocation is null)
+        if (node is not InterpolatedStringExpressionSyntax interpolated ||
+            interpolated.FirstAncestorOrSelf<ArgumentSyntax>() is not { } argument)
         {
             return document;
         }
@@ -113,24 +112,22 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
             document.Project.AnalyzerOptions.AnalyzerConfigOptionsProvider,
             interpolated.SyntaxTree).GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
 
-        if (!TryBuild(interpolated, model, style, nameKind, out var template, out var valueExpressions,
-                cancellationToken))
+        if (!TryBuild(interpolated, model, style, nameKind, out var template, out var values, cancellationToken))
         {
             return document;
         }
 
-        var updatedInvocation =
-            TryRewriteInvocation(interpolated, model, template, valueExpressions, cancellationToken);
-        if (updatedInvocation is null)
-        {
-            return document;
-        }
-
-        var updatedRoot = root.ReplaceNode(invocation, updatedInvocation);
-        return document.WithSyntaxRoot(updatedRoot);
+        // Replacing the syntax node can produce a text change far larger than the call, and Fix All drops
+        // the changes that overlap it.
+        var replacement = string.Join(", ", values.Prepend<SyntaxNode>(TemplateLiteral(template)));
+        var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
+        return document.WithText(text.WithChanges(new TextChange(argument.Expression.Span, replacement)));
     }
 
-    private static InvocationExpressionSyntax? TryRewriteInvocation(
+    private static LiteralExpressionSyntax TemplateLiteral(string template) =>
+        SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression, SyntaxFactory.Literal(template));
+
+    private static bool CanRewriteInvocation(
         InterpolatedStringExpressionSyntax interpolated,
         SemanticModel model,
         string template,
@@ -141,14 +138,10 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
         var invocation = argument?.FirstAncestorOrSelf<InvocationExpressionSyntax>();
         if (argument is null || invocation is null || invocation.ArgumentList.ContainsDiagnostics)
         {
-            return null;
+            return false;
         }
 
-        var literal = SyntaxFactory.LiteralExpression(
-                SyntaxKind.StringLiteralExpression,
-                SyntaxFactory.Literal(template))
-            .WithLeadingTrivia(interpolated.GetLeadingTrivia());
-        var newTemplateArgument = argument.WithExpression(literal);
+        var newTemplateArgument = argument.WithExpression(TemplateLiteral(template));
 
         var method = LoggingInvocationClassifier.ResolveMethod(model, invocation, cancellationToken);
         var classifier = new LoggingInvocationClassifier(KnownSymbols.Resolve(model.Compilation, cancellationToken));
@@ -159,29 +152,26 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
             (HasLiteralBrace(interpolated) &&
              HasTemplateValues(model, invocation, method, argument, cancellationToken)))
         {
-            return null;
+            return false;
         }
 
         var arguments = invocation.ArgumentList.Arguments;
         var templateIndex = arguments.IndexOf(argument);
         if (templateIndex < 0)
         {
-            return null;
+            return false;
         }
 
-        // A line break or comment after the template belongs after the values.
-        var values = valueExpressions.ConvertAll(SyntaxFactory.Argument);
-        values[values.Count - 1] = values[values.Count - 1].WithTrailingTrivia(argument.GetTrailingTrivia());
         var updatedInvocation = invocation.WithArgumentList(invocation.ArgumentList.WithArguments(
             arguments
                 .Replace(argument, newTemplateArgument)
-                .InsertRange(templateIndex + 1, values)));
+                .InsertRange(templateIndex + 1, valueExpressions.Select(SyntaxFactory.Argument))));
         if (RewrittenInvocation.Bind(model, invocation, updatedInvocation, cancellationToken) is not { } bound ||
             // NLog's obsolete `Error(string message, Exception exception)` leaves the hole empty.
             IsException(bound.Method.OriginalDefinition.Parameters.Last().Type) ||
             bound.ReplacesParamsArray(cancellationToken))
         {
-            return null;
+            return false;
         }
 
         // The rewritten call can select an unrelated overload that does not take a template.
@@ -198,10 +188,10 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
                 .Skip(1)
                 .Any(parameter => !PropertyArgumentMapper.IsTemplateValue(parameter)))
         {
-            return null;
+            return false;
         }
 
-        return updatedInvocation;
+        return true;
     }
 
     private static bool IsException(ITypeSymbol type) => type is

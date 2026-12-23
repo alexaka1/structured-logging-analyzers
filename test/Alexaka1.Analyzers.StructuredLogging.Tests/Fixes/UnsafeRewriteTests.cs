@@ -262,6 +262,40 @@ public sealed class UnsafeRewriteTests
         """nlog.Info("{|AASL0008:{0}|} {1}", id, 5);""",
         expected: null);
 
+    // Fix All drops a fix whose text change overlaps another one, so each change must stay inside its call.
+    [Fact]
+    public Task Convert_interpolation_document_converts_every_call()
+    {
+        static string Search(string first, string second) =>
+            $$"""
+              using System.Collections.Generic;
+              class Cache { public string Id = ""; public Dictionary<string, List<int>> Queries = new(); }
+              class C
+              {
+                  static string Serialize(string query) => query;
+                  List<int>? Search(NLog.Logger log, Dictionary<string, Cache> caches, string id, string query)
+                  {
+                      var cache = caches[id];
+                      var hit = cache.Queries.ContainsKey(query);
+                      log.Debug({{first}});
+                      if (!hit)
+                          return null;
+                      var releases = cache.Queries[query];
+                      log.Debug({{second}});
+                      return releases;
+                  }
+              }
+              """;
+
+        return AnalyzerTestHost.VerifyFixAllAsync(
+            Search("""{|AASL0007:$"Search {cache.Id} / Hit: {hit} / Query: {Serialize(query)}"|}""",
+                """{|AASL0007:$"Hit {cache.Id} / Found: {releases.Count}"|}"""),
+            Search("\"Search {Id} / Hit: {Hit} / Query: {Serialize}\", cache.Id, hit, Serialize(query)",
+                "\"Hit {Id} / Found: {Count}\", cache.Id, releases.Count"),
+            "AASL0007",
+            typeof(ConvertInterpolatedTemplateCodeFixProvider));
+    }
+
     [Theory]
     [InlineData("{|AASL0003:LogContext.PushProperty(\n    \"Order\",\n    new Random()\n)|};",
         "LogContext.PushProperty(\n    \"Order\",\n    new Random(), destructureObjects: true\n);")]
@@ -408,7 +442,6 @@ public sealed class UnsafeRewriteTests
     [Theory]
     [InlineData("static class S { static Serilog.ILogger L = {|AASL0004:Log.ForContext<Other>()|}; }")]
     [InlineData("ref struct S({|AASL0004:ILogger<Other>|} log) { }")]
-    [InlineData("class S({|AASL0004:ILogger<Other>|} log) { Other Create() => new(log); }")]
     [InlineData("""
                 class S
                 {
