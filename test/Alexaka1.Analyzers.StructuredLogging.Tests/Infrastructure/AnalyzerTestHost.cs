@@ -282,8 +282,11 @@ internal static class AnalyzerTestHost
     // Roslyn reports an analyzer exception as AD0001, which a filter on AASL diagnostics would hide.
     private static ImmutableArray<Diagnostic> AssertAnalyzerDidNotThrow(ImmutableArray<Diagnostic> diagnostics)
     {
-        Assert.Empty(diagnostics.Where(diagnostic => diagnostic.Id == "AD0001")
-            .Select(diagnostic => diagnostic.ToString()));
+        if (diagnostics.FirstOrDefault(diagnostic => diagnostic.Id == "AD0001") is { } crash)
+        {
+            Assert.Fail(crash.ToString());
+        }
+
         return diagnostics;
     }
 

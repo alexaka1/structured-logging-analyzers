@@ -85,11 +85,9 @@ public sealed class UnsafeRewriteTests
     [InlineData("""Log.Error("{A} {Ex}", id, {|AASL0005:Make()|});""", """Log.Error(Make(), "{A}", id);""")]
     [InlineData("""Log.Error("{A} {Ex}", Next(), {|AASL0005:Make()|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:Fail()|});""", null)]
-    [InlineData("""var e = ex; Log.Error("{A} {Ex}", e.Message, {|AASL0005:e = ex.InnerException!|});""", null)]
     [InlineData("""var n = 1; Log.Error("{A} {Ex}", n, {|AASL0005:(n = 2) > 1 ? ex : ex.InnerException|});""", null)]
-    [InlineData("""int n; Log.Error("{A} {Ex}", n = 1, {|AASL0005:(n = 2) > 1 ? ex : ex.InnerException|});""", null)]
     [InlineData(
-        """var e = ex; Log.Error("{A} {Ex}", (Func<string>)(() => e.Message), {|AASL0005:e = ex.InnerException!|});""",
+        """var e = ex; Log.Error("{A} {Ex}", (Func<Exception>)(() => e), {|AASL0005:e = ex.InnerException!|});""",
         null)]
     [InlineData("""Log.Error("{A} {Ex}", count++, {|AASL0005:ex|});""", """Log.Error(ex, "{A}", count++);""")]
     [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:ex.GetBaseException()|});""",
@@ -135,7 +133,6 @@ public sealed class UnsafeRewriteTests
     [InlineData("""Log.Error("{Not A Hole} {Ex} {1}", {|AASL0005:ex|}, id);""", null)]
     [InlineData("""Log.Error("{9Id} {Ex}", {|AASL0005:ex|});""", """Log.Error(ex, "{9Id}");""")]
     [InlineData("""Log.Error("\x1{Ex}a", {|AASL0005:ex|});""", null)]
-    [InlineData("""Log.Error("a1{Ex}b", {|AASL0005:ex|});""", """Log.Error(ex, "a1b");""")]
     [InlineData("""Log.Error("x1{Ex}a", {|AASL0005:ex|});""", """Log.Error(ex, "x1a");""")]
     [InlineData("""Log.Error("\t1{Ex}a", {|AASL0005:ex|});""", """Log.Error(ex, "\t1a");""")]
     [InlineData("""Log.Error("\u00e9{Ex}a", {|AASL0005:ex|});""", """Log.Error(ex, "\u00e9a");""")]

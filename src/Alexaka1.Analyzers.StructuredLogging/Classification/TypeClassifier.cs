@@ -11,7 +11,10 @@ internal static class TypeClassifier
 
     private static bool NeedsDestructuring(ITypeSymbol? type, int depth)
     {
-        if (type is null || type.TypeKind == TypeKind.Error || depth > MaxElementDepth)
+        if (type is null ||
+            type.SpecialType == SpecialType.System_String ||
+            type.TypeKind == TypeKind.Error ||
+            depth > MaxElementDepth)
         {
             return false;
         }
@@ -104,11 +107,6 @@ internal static class TypeClassifier
     private static bool TryGetEnumerableElement(ITypeSymbol type, out ITypeSymbol element)
     {
         element = null!;
-        if (type.SpecialType == SpecialType.System_String)
-        {
-            return false;
-        }
-
         if (type is INamedTypeSymbol named &&
             named.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T &&
             named.TypeArguments.Length == 1)
