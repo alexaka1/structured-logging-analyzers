@@ -122,7 +122,8 @@ overrides.
 In a method that ends with a `params` parameter, parameters between the template
 and `params` are template values only when their type is `object` or a type
 parameter. In `Audit(string template, int eventId, params object[] values)`,
-`eventId` is not one.
+`eventId` is not one. Caller-info parameters, such as
+`[CallerMemberName] string caller = ""`, never are.
 
 When overload resolution fails in half-written code, candidate methods are
 only used when their bound template expression is clearly a string. This

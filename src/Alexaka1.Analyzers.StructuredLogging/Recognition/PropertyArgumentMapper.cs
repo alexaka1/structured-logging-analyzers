@@ -116,7 +116,13 @@ internal static class PropertyArgumentMapper
         parameter.OriginalDefinition.Type is { SpecialType: SpecialType.System_Object } or ITypeParameterSymbol
             or IDynamicTypeSymbol ||
         parameter.ContainingSymbol is not IMethodSymbol { Parameters: var parameters } ||
-        !parameters[parameters.Length - 1].IsParams;
+        (!parameters[parameters.Length - 1].IsParams &&
+         // `[CallerMemberName] string caller = ""` and its siblings.
+         !parameter.GetAttributes().Any(attribute => attribute.AttributeClass is
+         {
+             Name: "CallerMemberNameAttribute" or "CallerFilePathAttribute" or "CallerLineNumberAttribute"
+             or "CallerArgumentExpressionAttribute"
+         }));
 
     private static ExpressionSyntax? ArgumentAt(List<BoundTemplateArgument> later, int holeIndex)
     {

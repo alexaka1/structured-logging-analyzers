@@ -778,7 +778,11 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             {
                 case IPropertySymbol property
                     when property.Name != "InnerException" || !IsExceptionMember(model, node, known):
-                case IFieldSymbol { IsConst: false, IsReadOnly: false }:
+                case IFieldSymbol { IsConst: false } field when !field.IsReadOnly ||
+                                                                reader
+                                                                        .FirstAncestorOrSelf<
+                                                                            ConstructorDeclarationSyntax>()
+                                                                    is not null:
                 // The parameter of a primary constructor is a field in the rest of the type.
                 case IParameterSymbol
                     {

@@ -44,8 +44,9 @@ internal readonly struct RewrittenInvocation
                updatedModel.GetSymbolInfo(syntax, cancellationToken).Symbol is IMethodSymbol method &&
                // A used result must keep its type: later code can depend on it.
                (original.Parent is ExpressionStatementSyntax ||
-                method.ReturnType.ToDisplayString() ==
-                model.GetTypeInfo(original, cancellationToken).Type?.ToDisplayString()) &&
+                method.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ==
+                model.GetTypeInfo(original, cancellationToken).Type?
+                    .ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)) &&
                CountErrors(updatedModel, syntax, cancellationToken) <= CountErrors(model, original, cancellationToken)
             ? new RewrittenInvocation(updatedModel, syntax, method)
             : null;

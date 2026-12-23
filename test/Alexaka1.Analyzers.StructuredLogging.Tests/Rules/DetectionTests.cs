@@ -310,6 +310,37 @@ public sealed class DetectionTests
                         """,
         requireSuccessfulCompilation: true);
 
+    [Fact]
+    public Task Exception_overload_must_exist_on_the_called_type() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using System;
+                        using Serilog.Core;
+                        class BaseLog
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            public void Write(string template, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            protected void Trace(string template, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            protected void Trace(Exception error, string template, params object[] args) { }
+                        }
+                        class SubLog : BaseLog
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            public void Write(Exception error, string template, params object[] args) { }
+                            void M(BaseLog other, Exception ex)
+                            {
+                                other.Write("{E}", ex);
+                                base.Write("{E}", ex);
+                            }
+                            class Callback(SubLog owner)
+                            {
+                                void M(Exception ex) => owner.Trace("{E}", {|AASL0005:ex|});
+                            }
+                        }
+                        """,
+        requireSuccessfulCompilation: true);
+
     [Theory]
     [InlineData("static void M(Exception ex) => Write(\"{E}\", ex);")]
     [InlineData("void M(Exception ex) => Write(\"{E}\", {|AASL0005:ex|});")]

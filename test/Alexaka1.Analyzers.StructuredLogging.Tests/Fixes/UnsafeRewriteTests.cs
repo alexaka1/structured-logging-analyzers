@@ -45,6 +45,11 @@ public sealed class UnsafeRewriteTests
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Swapped(string template, object a, object b, object error) { }
               [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Traced(string template, params object[] values) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Traced(Exception error, string template,
+                  [System.Runtime.CompilerServices.CallerMemberName] string caller = "") { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Moved(string template, string value, object error) { }
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Moved(Exception error, string other, string template) { }
@@ -254,6 +259,7 @@ public sealed class UnsafeRewriteTests
         """Exception? last = null; var retry = System.Threading.Tasks.Task.Run(() => last = ex); Log.Error("{A} {Ex}", retry.Wait(1), {|AASL0005:last|});""",
         null)]
     [InlineData("""Swapped("{A} {B} {Ex}", a: 1, b: 2, error: {|AASL0005:ex|});""", null)]
+    [InlineData("""Traced("Failed {A} {Ex}", name, {|AASL0005:ex|});""", null)]
     [InlineData("""Moved("Failed {A} {Ex}", name, {|AASL0005:ex|});""", null)]
     [InlineData("""Context(ex, "Failed {Ex}", {|AASL0005:Make()|});""", null)]
     [InlineData("""Rest("{Ex} {A} {B}", {|AASL0005:ex|}, new object[] { 1, 2 });""", null)]
@@ -392,6 +398,41 @@ public sealed class UnsafeRewriteTests
             """,
             "AASL0005",
             typeof(MoveExceptionArgumentCodeFixProvider));
+
+    // Without nullable reference types, the call has the type `string` although the method returns `string?`.
+    [Fact]
+    public Task Used_result_can_come_from_a_nullable_annotated_method()
+    {
+        const string source = """
+                              #nullable enable
+                              static class Wrapper
+                              {
+                                  [Serilog.Core.MessageTemplateFormatMethod("template")]
+                                  public static string? Format(string template, params object[] values) => template;
+                              }
+                              #nullable disable
+                              class C { string M(int id) => Wrapper.Format(0); }
+                              """;
+        return AnalyzerTestHost.VerifyFixAsync(
+            source.Replace("0", "{|AASL0007:$\"x {id}\"|}", StringComparison.Ordinal),
+            source.Replace("0", "\"x {Id}\", id", StringComparison.Ordinal),
+            "AASL0007",
+            typeof(ConvertInterpolatedTemplateCodeFixProvider));
+    }
+
+    [Fact]
+    public Task Exception_stays_behind_the_assignment_of_a_readonly_field() => AnalyzerTestHost.VerifyNoFixAsync(
+        /*lang=csharp*/ """
+                        using System;
+                        using Serilog;
+                        class C
+                        {
+                            readonly Exception _error;
+                            C(Exception ex) => Log.Error("{A} {Ex}", (_error = ex).Message, {|AASL0005:_error|});
+                        }
+                        """,
+        "AASL0005",
+        typeof(MoveExceptionArgumentCodeFixProvider));
 
     [Fact]
     public Task Context_property_rename_keeps_comments() => VerifyAsync(
