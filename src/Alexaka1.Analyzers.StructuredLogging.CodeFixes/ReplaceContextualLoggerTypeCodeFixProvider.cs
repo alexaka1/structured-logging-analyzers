@@ -1,3 +1,5 @@
+using System.Globalization;
+
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
@@ -24,7 +26,7 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
             return;
         }
 
-        int? errorCount = null;
+        List<string>? errors = null;
         foreach (var diagnostic in context.Diagnostics)
         {
             if (!TryGetReplacement(root, model, diagnostic.Location.SourceSpan, context.CancellationToken, out _,
@@ -37,8 +39,8 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
             var updated = await ApplyAsync(context.Document, diagnostic, context.CancellationToken)
                 .ConfigureAwait(false);
             var updatedModel = await updated.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
-            errorCount ??= CountErrors(model, context.CancellationToken);
-            if (updatedModel is null || CountErrors(updatedModel, context.CancellationToken) > errorCount)
+            errors ??= GetErrors(model, context.CancellationToken);
+            if (updatedModel is null || HasNewError(errors, GetErrors(updatedModel, context.CancellationToken)))
             {
                 continue;
             }
@@ -52,18 +54,25 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
         }
     }
 
-    private static int CountErrors(SemanticModel model, CancellationToken cancellationToken)
+    private static List<string> GetErrors(SemanticModel model, CancellationToken cancellationToken)
     {
-        var count = 0;
+        var errors = new List<string>();
         foreach (var diagnostic in model.GetDiagnostics(cancellationToken: cancellationToken))
         {
             if (diagnostic.Severity == DiagnosticSeverity.Error)
             {
-                count++;
+                errors.Add(diagnostic.Id + diagnostic.GetMessage(CultureInfo.InvariantCulture));
             }
         }
 
-        return count;
+        return errors;
+    }
+
+    // The fix can remove one error and add another, so the number alone says little.
+    private static bool HasNewError(List<string> before, List<string> after)
+    {
+        var remaining = new List<string>(before);
+        return after.Exists(error => !remaining.Remove(error));
     }
 
     private static async Task<Document> ApplyAsync(

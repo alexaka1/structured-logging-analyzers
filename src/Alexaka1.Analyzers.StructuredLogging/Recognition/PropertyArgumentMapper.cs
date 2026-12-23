@@ -1,6 +1,7 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-using Alexaka1.Analyzers.StructuredLogging.Mapping;
 using Alexaka1.Analyzers.StructuredLogging.Parsing;
 
 namespace Alexaka1.Analyzers.StructuredLogging.Recognition;
@@ -130,8 +131,14 @@ internal static class PropertyArgumentMapper
     private static List<ExpressionSyntax> GetArrayElements(ExpressionSyntax expression)
     {
         var elements = new List<ExpressionSyntax>();
-        switch (LiteralSpanMapper.Unwrap(expression))
+        switch (expression)
         {
+            // Not casts: a user-defined conversion can produce a different array.
+            case ParenthesizedExpressionSyntax parenthesized:
+                return GetArrayElements(parenthesized.Expression);
+            case PostfixUnaryExpressionSyntax suppression
+                when suppression.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                return GetArrayElements(suppression.Operand);
             case ArrayCreationExpressionSyntax array when array.Initializer != null:
                 foreach (var item in array.Initializer.Expressions)
                 {

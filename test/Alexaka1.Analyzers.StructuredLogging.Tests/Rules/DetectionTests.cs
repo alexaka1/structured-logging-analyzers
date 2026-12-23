@@ -106,9 +106,30 @@ public sealed class DetectionTests
                                 Log.Information({|AASL0007:template + "x"|}, args);
                             }
 
+                            [MessageTemplateFormatMethod("template")]
+                            static void Prefixed(string template, params object[] args)
+                            {
+                                template = "[App] " + template;
+                                Log.Information({|AASL0007:template|}, args);
+                            }
+
                             static void Unattributed(string template) => Log.Information({|AASL0007:template|});
                         }
                         """);
+
+    [Fact]
+    public Task Converted_arrays_are_opaque() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using Serilog;
+                        class User { }
+                        class Values
+                        {
+                            public static explicit operator Values(User[] users) => new();
+                            public static explicit operator object[](Values values) => [1];
+                        }
+                        class C { void M() => Log.Information("{A}", (object[])(Values)new[] { new User() }); }
+                        """,
+        requireSuccessfulCompilation: true);
 
     [Fact]
     public Task Contextual_logger_accepts_categories_the_type_does_not_own() => AnalyzerTestHost.VerifyAsync(

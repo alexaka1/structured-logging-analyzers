@@ -673,9 +673,9 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             var argumentRunsCode = RunsCode(arguments[i].Expression);
             if ((exceptionRunsCode && argumentRunsCode) ||
                 (exceptionRunsCode &&
-                 ReadsMemberOfSharedValue(model, arguments[i].Expression, exceptionArgument.Expression)) ||
+                 ReadsValueChangedBy(model, arguments[i].Expression, exceptionArgument.Expression)) ||
                 (argumentRunsCode &&
-                 ReadsMemberOfSharedValue(model, exceptionArgument.Expression, arguments[i].Expression)))
+                 ReadsValueChangedBy(model, exceptionArgument.Expression, arguments[i].Expression)))
             {
                 return true;
             }
@@ -759,6 +759,35 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 reader.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(name =>
                     name.Identifier.ValueText == member.Name &&
                     SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, member)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ReadsValueChangedBy(
+        SemanticModel model,
+        ExpressionSyntax reader,
+        ExpressionSyntax caller) =>
+        ReadsMemberOfSharedValue(model, reader, caller) || ReadsStateOfCalledType(model, reader, caller);
+
+    // `count` can change when a method of the type that declares it runs first.
+    private static bool ReadsStateOfCalledType(
+        SemanticModel model,
+        ExpressionSyntax reader,
+        ExpressionSyntax caller)
+    {
+        foreach (var name in reader.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        {
+            var state = model.GetSymbolInfo(name).Symbol;
+            if (state is IFieldSymbol { IsReadOnly: false, IsConst: false }
+                    or IPropertySymbol { SetMethod: not null } &&
+                caller.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any(call =>
+                    SymbolEqualityComparer.Default.Equals(
+                        model.GetSymbolInfo(call).Symbol?.ContainingType,
+                        state.ContainingType)))
             {
                 return true;
             }

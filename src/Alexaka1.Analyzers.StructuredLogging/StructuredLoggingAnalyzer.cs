@@ -881,7 +881,26 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         {
             ContainingSymbol: IMethodSymbol wrapper
         } parameter &&
-        classifier.GetTemplateParameterName(wrapper) == parameter.Name;
+        classifier.GetTemplateParameterName(wrapper) == parameter.Name &&
+        !IsAssigned(parameter, wrapper, context.CancellationToken);
+
+    private static bool IsAssigned(IParameterSymbol parameter, IMethodSymbol method,
+        CancellationToken cancellationToken)
+    {
+        foreach (var reference in method.DeclaringSyntaxReferences)
+        {
+            foreach (var node in reference.GetSyntax(cancellationToken).DescendantNodes())
+            {
+                if (node is AssignmentExpressionSyntax { Left: IdentifierNameSyntax target } &&
+                    target.Identifier.ValueText == parameter.Name)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     private static bool IsCompileTimeConstant(SemanticModel model, ExpressionSyntax expression,
         CancellationToken cancellationToken)

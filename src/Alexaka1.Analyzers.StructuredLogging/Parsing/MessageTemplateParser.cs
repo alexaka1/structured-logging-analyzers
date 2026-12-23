@@ -231,7 +231,8 @@ internal static class MessageTemplateParser
             alignment,
             positional,
             bindsArgument: dialect != TemplateDialect.Serilog ||
-                           (!hasWhitespace && (allAsciiDigits || PropertyNaming.EveryPartIsName(name))));
+                           (!hasWhitespace && (ExpressionPropertyName.IsPositionalName(name) ||
+                                               PropertyNaming.EveryPartIsName(name))));
         return true;
     }
 

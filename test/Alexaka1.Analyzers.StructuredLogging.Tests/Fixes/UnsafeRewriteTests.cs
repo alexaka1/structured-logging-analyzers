@@ -23,6 +23,8 @@ public sealed class UnsafeRewriteTests
           {
               const int Width = 5;
               static int Next() => 1;
+              static int count;
+              static Exception Fail() { count++; return new Exception(); }
               static Exception Make() => new Exception();
               static Exception? error;
               static bool TryRead(out Exception? e) { e = null; return true; }
@@ -74,6 +76,10 @@ public sealed class UnsafeRewriteTests
         "Log.Error(ex, \"\"\"Failed \"x\" \"\"\");")]
     [InlineData("""Log.Error("{A} {Ex}", id, {|AASL0005:Make()|});""", """Log.Error(Make(), "{A}", id);""")]
     [InlineData("""Log.Error("{A} {Ex}", Next(), {|AASL0005:Make()|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:Fail()|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:ex.GetBaseException()|});""",
+        """Log.Error(ex.GetBaseException(), "{A}", count);""")]
+    [InlineData("""Log.Error("{١} {Id}", {|AASL0005:ex|}, id);""", """Log.Error(ex, "{Id}", id);""")]
     [InlineData("""var op = new Operation(); Log.Error("{A} {Ex}", op.TryFlush(), {|AASL0005:op.LastError|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", Next(), {|AASL0005:ex.InnerException|});""",
         """Log.Error(ex.InnerException, "{A}", Next());""")]
@@ -234,6 +240,15 @@ public sealed class UnsafeRewriteTests
                 {
                     ILogger<Other> _log = new LoggerFactory().CreateLogger<Other>();
                     public S({|AASL0004:ILogger<Other>|} log) => _log = log;
+                }
+                """)]
+    [InlineData("""
+                class S
+                {
+                    ILogger<Other> _log;
+                    public S({|AASL0004:ILogger<Other>|} log) { _log = log; NeedsOwn(log); }
+                    public S(ILogger<S> own, ILogger<Other> other) => _log = other;
+                    static void NeedsOwn(ILogger<S> log) { }
                 }
                 """)]
     public Task Category_fix_is_withheld_when_it_would_not_compile(string type) =>
