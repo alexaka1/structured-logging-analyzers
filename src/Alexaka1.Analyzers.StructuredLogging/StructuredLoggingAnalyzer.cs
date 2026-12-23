@@ -97,7 +97,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                         return;
                     }
 
-                    AnalyzeConstructor(ctx, classifier, usingAliases!);
+                    AnalyzeConstructor(ctx, classifier, semanticModels, usingAliases!);
                 },
                 SyntaxKind.ConstructorDeclaration);
 
@@ -109,7 +109,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                         return;
                     }
 
-                    AnalyzeTypePrimaryConstructor(ctx, classifier, usingAliases!);
+                    AnalyzeTypePrimaryConstructor(ctx, classifier, semanticModels, usingAliases!);
                 },
                 SyntaxKind.ClassDeclaration,
                 SyntaxKind.StructDeclaration,
@@ -243,7 +243,14 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                     out var candidateArguments);
                 if (candidateTemplate is null ||
                     !IsClearlyString(context.SemanticModel, candidateTemplate.Value.Expression,
-                        context.CancellationToken))
+                        context.CancellationToken) ||
+                    // `LogInformation(EventId, string, ...)` would take the template for the event ID.
+                    candidateArguments.Exists(argument =>
+                        argument.Ordinal < candidateTemplate.Value.Ordinal &&
+                        context.SemanticModel.GetTypeInfo(argument.Expression, context.CancellationToken).Type is
+                            { TypeKind: not TypeKind.Error } &&
+                        !context.SemanticModel.ClassifyConversion(argument.Expression, argument.Parameter.Type)
+                            .IsImplicit))
                 {
                     continue;
                 }
@@ -523,7 +530,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             }
 
             var type = context.SemanticModel.GetTypeInfo(expression, context.CancellationToken).Type;
-            var isAnonymous = type is { IsAnonymousType: true };
+            // The compiler also gives some lambdas an anonymous delegate type.
+            var isAnonymous = type is { IsAnonymousType: true, TypeKind: TypeKind.Class };
             if (!isAnonymous && !TypeClassifier.NeedsDestructuring(type))
             {
                 continue;
@@ -555,19 +563,13 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var exceptionType = known.Exception;
-        if (exceptionType is null)
-        {
-            return;
-        }
-
-        var invalid = FindInvalidExceptionArgument(context, arguments, template, exceptionType);
+        var invalid = FindInvalidExceptionArgument(context, arguments, template, known);
         if (invalid is null)
         {
             return;
         }
 
-        if (!HasExceptionOverload(method, exceptionType, template.Parameter.Name))
+        if (!HasExceptionOverload(context, method, invalid, known, template.Parameter.Name))
         {
             return;
         }
@@ -581,11 +583,12 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         SyntaxNodeAnalysisContext context,
         List<BoundTemplateArgument> arguments,
         BoundTemplateArgument template,
-        INamedTypeSymbol exceptionType)
+        KnownSymbols known)
     {
         foreach (var argument in arguments)
         {
-            if (argument.Ordinal <= template.Ordinal)
+            if (argument.Ordinal <= template.Ordinal ||
+                !PropertyArgumentMapper.IsTemplateValue(argument.Parameter))
             {
                 continue;
             }
@@ -594,14 +597,14 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             {
                 foreach (var element in PropertyArgumentMapper.GetArrayElements(argument.Expression))
                 {
-                    if (IsExceptionValue(context, element, exceptionType))
+                    if (IsExceptionValue(context, element, known))
                     {
                         return element;
                     }
                 }
             }
 
-            if (IsExceptionValue(context, argument.Expression, exceptionType))
+            if (IsExceptionValue(context, argument.Expression, known))
             {
                 return argument.Expression;
             }
@@ -613,50 +616,33 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     private static bool IsExceptionValue(
         SyntaxNodeAnalysisContext context,
         ExpressionSyntax expression,
-        INamedTypeSymbol exceptionType) =>
+        KnownSymbols known) =>
         !SyntaxFilters.IsSimpleLiteralThatCannotBeExceptionOrComplex(expression) &&
         context.SemanticModel.GetTypeInfo(expression, context.CancellationToken).Type is { } type &&
-        IsOrDerivedFrom(type, exceptionType);
+        LoggerMessageParameterMapper.IsException(type, known);
 
-    private static bool HasExceptionOverload(IMethodSymbol method, INamedTypeSymbol exceptionType,
+    private static bool HasExceptionOverload(
+        SyntaxNodeAnalysisContext context,
+        IMethodSymbol method,
+        ExpressionSyntax exception,
+        KnownSymbols known,
         string templateParameterName)
     {
-        var type = method.ContainingType;
-        if (type is null)
+        var position = context.Node.SpanStart;
+        // `Write(...)` in an instance method can call static and instance overloads.
+        var allowsBoth = ((InvocationExpressionSyntax)context.Node).Expression is SimpleNameSyntax &&
+                         IsInInstanceMethod(
+                             context.SemanticModel.GetEnclosingSymbol(position, context.CancellationToken));
+        var declared = method.ReducedFrom ?? method;
+        for (var type = method.ContainingType; type is not null; type = type.BaseType)
         {
-            return false;
-        }
-
-        foreach (var member in type.GetMembers(method.Name))
-        {
-            if (member is not IMethodSymbol candidate)
+            foreach (var member in type.GetMembers(method.Name))
             {
-                continue;
-            }
-
-            IParameterSymbol? templateParameter = null;
-            foreach (var parameter in candidate.Parameters)
-            {
-                if (parameter.Name == templateParameterName)
-                {
-                    templateParameter = parameter;
-                    break;
-                }
-            }
-
-            if (templateParameter is null)
-            {
-                continue;
-            }
-
-            foreach (var parameter in candidate.Parameters)
-            {
-                if (templateParameter.Ordinal <= parameter.Ordinal)
-                {
-                    break;
-                }
-
-                if (IsOrDerivedFrom(parameter.Type, exceptionType))
+                if (member is IMethodSymbol candidate &&
+                    (candidate.IsStatic == declared.IsStatic || allowsBoth) &&
+                    (candidate.IsExtensionMethod || method.ReducedFrom is null) &&
+                    AcceptsException(context, candidate, exception, known, templateParameterName) &&
+                    context.SemanticModel.IsAccessible(position, candidate))
                 {
                     return true;
                 }
@@ -664,6 +650,36 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         }
 
         return false;
+    }
+
+    private static bool AcceptsException(
+        SyntaxNodeAnalysisContext context,
+        IMethodSymbol method,
+        ExpressionSyntax exception,
+        KnownSymbols known,
+        string templateParameterName)
+    {
+        var template = method.Parameters.FirstOrDefault(parameter => parameter.Name == templateParameterName);
+        return template is not null && method.Parameters.Any(parameter =>
+            parameter.Ordinal < template.Ordinal &&
+            LoggerMessageParameterMapper.IsException(parameter.Type, known) &&
+            (parameter.Type is ITypeParameterSymbol typeParameter
+                ? typeParameter.ConstraintTypes.All(constraint =>
+                    // `where T : IEquatable<T>` depends on the exception itself.
+                    constraint is INamedTypeSymbol { IsGenericType: true } || Accepts(constraint))
+                : Accepts(parameter.Type)));
+
+        bool Accepts(ITypeSymbol type) => context.SemanticModel.ClassifyConversion(exception, type).IsImplicit;
+    }
+
+    private static bool IsInInstanceMethod(ISymbol? symbol)
+    {
+        while (symbol is IMethodSymbol { IsStatic: false })
+        {
+            symbol = symbol.ContainingSymbol;
+        }
+
+        return symbol is INamedTypeSymbol;
     }
 
     private static void AnalyzeStringScope(SyntaxNodeAnalysisContext context, InvocationExpressionSyntax invocation)
@@ -719,7 +735,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        if (nameArgument is { } name)
+        if (nameArgument is { Expression.ContainsDiagnostics: false } name)
         {
             var nameExpression = name.Expression;
             var constant = context.SemanticModel.GetConstantValue(nameExpression, context.CancellationToken);
@@ -812,6 +828,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     private static void AnalyzeConstructor(
         SyntaxNodeAnalysisContext context,
         LoggingInvocationClassifier classifier,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         UsingAliasCache usingAliases)
     {
         var constructor = (ConstructorDeclarationSyntax)context.Node;
@@ -825,12 +842,14 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             constructor.ParameterList,
             isConstructor: true,
             classifier,
+            semanticModels,
             usingAliases);
     }
 
     private static void AnalyzeTypePrimaryConstructor(
         SyntaxNodeAnalysisContext context,
         LoggingInvocationClassifier classifier,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         UsingAliasCache usingAliases)
     {
         var typeDecl = (TypeDeclarationSyntax)context.Node;
@@ -844,6 +863,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             typeDecl.ParameterList,
             isConstructor: false,
             classifier,
+            semanticModels,
             usingAliases);
     }
 
@@ -852,6 +872,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         ParameterListSyntax parameterList,
         bool isConstructor,
         LoggingInvocationClassifier classifier,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         UsingAliasCache usingAliases)
     {
         var aliases = usingAliases.GetAliases(parameterList.SyntaxTree, context.CancellationToken);
@@ -897,7 +918,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (IsMismatchedCategory(containing, typeArgument))
+            if (IsMismatchedCategory(containing, typeArgument) &&
+                !IsPassedToCreatedObject(context, containing, type, typeArgument, semanticModels))
             {
                 (mismatches ??= new List<Location>()).Add(parameter.Type.GetLocation());
             }
@@ -912,6 +934,35 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         {
             context.ReportDiagnostic(Diagnostic.Create(Descriptors.ContextualLoggerMismatch, location));
         }
+    }
+
+    // `Parser Create() => new Parser(_logger)` needs an `ILogger<Parser>`.
+    private static bool IsPassedToCreatedObject(
+        SyntaxNodeAnalysisContext context,
+        INamedTypeSymbol containing,
+        ITypeSymbol loggerType,
+        ITypeSymbol category,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels)
+    {
+        foreach (var reference in containing.DeclaringSyntaxReferences)
+        {
+            var declaration = reference.GetSyntax(context.CancellationToken);
+            var model = ConstTemplateMapper.GetModel(context.SemanticModel, declaration.SyntaxTree, semanticModels);
+            foreach (var node in declaration.DescendantNodes(node =>
+                         node == declaration || node is not TypeDeclarationSyntax))
+            {
+                if (node is BaseObjectCreationExpressionSyntax { ArgumentList.Arguments: { Count: > 0 } arguments } &&
+                    SymbolEqualityComparer.Default.Equals(
+                        model.GetTypeInfo(node, context.CancellationToken).Type, category) &&
+                    arguments.Any(argument => SymbolEqualityComparer.Default.Equals(
+                        model.GetTypeInfo(argument.Expression, context.CancellationToken).Type, loggerType)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     // A wrapper that declares its own template parameter is checked at its call sites instead.
@@ -984,40 +1035,6 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             default:
                 return null;
         }
-    }
-
-    private static bool IsOrDerivedFrom(ITypeSymbol type, INamedTypeSymbol baseType)
-    {
-        return IsOrDerivedFrom(type, baseType, depth: 0);
-    }
-
-    private static bool IsOrDerivedFrom(ITypeSymbol type, INamedTypeSymbol baseType, int depth)
-    {
-        if (depth >= 16)
-        {
-            return false;
-        }
-
-        if (type is ITypeParameterSymbol typeParameter)
-        {
-            foreach (var constraint in typeParameter.ConstraintTypes)
-            {
-                if (IsOrDerivedFrom(constraint, baseType, depth + 1))
-                {
-                    return true;
-                }
-            }
-        }
-
-        for (var current = type; current != null; current = current.BaseType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(current, baseType))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 }
 

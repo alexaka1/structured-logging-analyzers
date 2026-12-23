@@ -18,6 +18,7 @@ internal static class PropertyArgumentMapper
             arguments.Count == 2 &&
             arguments[0].Ordinal == template.Ordinal &&
             arguments[1].Ordinal > template.Ordinal &&
+            IsTemplateValue(arguments[1].Parameter) &&
             !(arguments[1].Parameter.IsParams && !arguments[1].ExpandedParamsElement))
         {
             return [arguments[1].Expression];
@@ -93,7 +94,7 @@ internal static class PropertyArgumentMapper
         for (var i = 0; i < arguments.Count; i++)
         {
             var argument = arguments[i];
-            if (argument.Ordinal > template.Ordinal)
+            if (argument.Ordinal > template.Ordinal && IsTemplateValue(argument.Parameter))
             {
                 later.Add(argument);
             }
@@ -106,6 +107,22 @@ internal static class PropertyArgumentMapper
         });
         return later;
     }
+
+    /// <summary>
+    /// False for `eventId` in a wrapper such as `Audit(string template, int eventId, params object[] values)`.
+    /// </summary>
+    public static bool IsTemplateValue(IParameterSymbol parameter) =>
+        parameter.IsParams ||
+        parameter.OriginalDefinition.Type is { SpecialType: SpecialType.System_Object } or ITypeParameterSymbol
+            or IDynamicTypeSymbol ||
+        parameter.ContainingSymbol is not IMethodSymbol { Parameters: var parameters } ||
+        (!parameters[parameters.Length - 1].IsParams &&
+         // `[CallerMemberName] string caller = ""` and its siblings.
+         !parameter.GetAttributes().Any(attribute => attribute.AttributeClass is
+         {
+             Name: "CallerMemberNameAttribute" or "CallerFilePathAttribute" or "CallerLineNumberAttribute"
+             or "CallerArgumentExpressionAttribute"
+         }));
 
     private static ExpressionSyntax? ArgumentAt(List<BoundTemplateArgument> later, int holeIndex)
     {

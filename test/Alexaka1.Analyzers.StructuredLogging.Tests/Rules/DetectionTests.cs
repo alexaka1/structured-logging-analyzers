@@ -261,6 +261,164 @@ public sealed class DetectionTests
                         class C { void M(SubLog log) => log.Write("{|AASL0009:{userId}|}", 1); }
                         """);
 
+    [Theory]
+    [InlineData("public void Write(Exception error, string template, params object[] args) { }", true)]
+    [InlineData("private void Write(Exception error, string template, params object[] args) { }", false)]
+    [InlineData("public static void Write(Exception error, string template, params object[] args) { }", false)]
+    [InlineData("public void Write(ArgumentException error, string template, params object[] args) { }", false)]
+    [InlineData(
+        "public void Write<T>(T error, string template, params object[] args) where T : ArgumentException { }", false)]
+    public Task Exception_overload_must_be_callable(string inherited, bool reported) => AnalyzerTestHost.VerifyAsync(
+        $$"""
+          using System;
+          using Serilog.Core;
+          class BaseLog
+          {
+              [MessageTemplateFormatMethod("template")]
+              public virtual void Write(string template, params object[] args) { }
+              [MessageTemplateFormatMethod("template")]
+              {{inherited}}
+          }
+          class SubLog : BaseLog
+          {
+              public override void Write(string template, params object[] args) { }
+          }
+          class C { void M(SubLog log, Exception ex) => log.Write("{E}", {{(reported ? "{|AASL0005:ex|}" : "ex")}}); }
+          """,
+        requireSuccessfulCompilation: true);
+
+    [Fact]
+    public Task Explicit_type_arguments_do_not_hide_the_exception_overload() =>
+        VerifyStatementAsync("""nlog.Error<Exception>("{A}", {|AASL0005:ex|});""");
+
+    [Fact]
+    public Task Protected_exception_overload_is_found_from_a_derived_type() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using System;
+                        using Serilog.Core;
+                        abstract class ServiceBase
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            protected void LogError(string template, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            protected void LogError(Exception ex, string template, params object[] args) { }
+                        }
+                        class Service : ServiceBase
+                        {
+                            void M(Exception ex, int id) => LogError("Failed {Id} {Ex}", id, {|AASL0005:ex|});
+                        }
+                        """,
+        requireSuccessfulCompilation: true);
+
+    [Theory]
+    [InlineData("IEquatable<T>", "{|AASL0005:ex|}")]
+    [InlineData("IDisposable", "ex")]
+    public Task Generic_exception_overload_must_accept_the_exception(string constraint, string argument) =>
+        AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using System;
+              using Serilog.Core;
+              abstract class Fault : Exception, IEquatable<Fault> { public abstract bool Equals(Fault other); }
+              class C
+              {
+                  [MessageTemplateFormatMethod("template")]
+                  static void Write(string template, params object[] args) { }
+                  [MessageTemplateFormatMethod("template")]
+                  static void Write<T>(T error, string template, params object[] args) where T : Exception, {{constraint}} { }
+                  void M(Fault ex) => Write("{E}", {{argument}});
+              }
+              """,
+            requireSuccessfulCompilation: true);
+
+    [Fact]
+    public Task Exception_overload_must_be_an_extension_method_too() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using System;
+                        using Serilog;
+                        using Serilog.Core;
+                        static class Extensions
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            public static void Failed(this ILogger log, string template, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            public static void Failed(Exception error, string template, params object[] args) { }
+                        }
+                        class C { void M(ILogger log, Exception ex) => log.Failed("{E}", ex); }
+                        """,
+        requireSuccessfulCompilation: true);
+
+    [Fact]
+    public Task Exception_overload_must_exist_on_the_called_type() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using System;
+                        using Serilog.Core;
+                        class BaseLog
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            public void Write(string template, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            protected void Trace(string template, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            protected void Trace(Exception error, string template, params object[] args) { }
+                        }
+                        class SubLog : BaseLog
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            public void Write(Exception error, string template, params object[] args) { }
+                            void M(BaseLog other, Exception ex)
+                            {
+                                other.Write("{E}", ex);
+                                base.Write("{E}", ex);
+                            }
+                            class Callback(SubLog owner)
+                            {
+                                void M(Exception ex) => owner.Trace("{E}", {|AASL0005:ex|});
+                            }
+                        }
+                        """,
+        requireSuccessfulCompilation: true);
+
+    [Theory]
+    [InlineData("static void M(Exception ex) => Write(\"{E}\", ex);")]
+    [InlineData("void M(Exception ex) => Write(\"{E}\", {|AASL0005:ex|});")]
+    [InlineData("void M() { static void Local(Exception ex) => Write(\"{E}\", ex); }")]
+    [InlineData("Action<Exception> report = ex => Write(\"{E}\", ex);")]
+    public Task Unqualified_call_needs_a_callable_exception_overload(string caller) =>
+        AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using System;
+              using Serilog.Core;
+              class C
+              {
+                  [MessageTemplateFormatMethod("template")]
+                  static void Write(string template, params object[] args) { }
+                  [MessageTemplateFormatMethod("template")]
+                  void Write(Exception error, string template, params object[] args) { }
+                  {{caller}}
+              }
+              """,
+            requireSuccessfulCompilation: true);
+
+    [Fact]
+    public Task Exception_parameter_of_a_wrapper_is_not_a_template_value() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using System;
+                        using Serilog.Core;
+                        static class Wrappers
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            static void Audit(string template, Exception error, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            static void Audit(Exception error, string template, params object[] args) { }
+                            static void M(Exception ex, int id)
+                            {
+                                Audit("Failed {Id}", ex, id);
+                                Audit("Failed {Id} {Other}", ex, id, {|AASL0005:ex|});
+                            }
+                        }
+                        """,
+        requireSuccessfulCompilation: true);
+
     [Fact]
     public Task Contextual_logger_accepts_categories_the_type_does_not_own() => AnalyzerTestHost.VerifyAsync(
         /*lang=csharp*/ """
@@ -278,6 +436,28 @@ public sealed class DetectionTests
                             Worker Create() => new Worker(Log.ForContext<Worker>());
                             Worker CreateShort() => new(Log.ForContext<Worker>());
                         }
+                        """);
+
+    [Fact]
+    public Task Contextual_logger_can_be_passed_on_in_another_part() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using Microsoft.Extensions.Logging;
+                        class Worker { public Worker(ILogger<Worker> log) { } }
+                        partial class Root(ILogger<Worker> log) { }
+                        class Outer({|AASL0004:ILogger<Worker>|} log)
+                        {
+                            class Inner { Worker Create(ILogger<Worker> log) => new Worker(log); }
+                        }
+                        """,
+        additionalSources: [("/0/Root.cs", "partial class Root { Worker Create() => new Worker(log); }")],
+        requireSuccessfulCompilation: true);
+
+    [Fact]
+    public Task Constructor_outside_a_type_does_not_crash() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using Microsoft.Extensions.Logging;
+                        class Other { }
+                        namespace N { public C({|AASL0004:ILogger<Other>|} log) { } }
                         """);
 
     [Fact]
@@ -306,4 +486,80 @@ public sealed class DetectionTests
                                                        // <auto-generated/>
                                                        class C { void M() => Serilog.Log.Information("{userId}", 1); }
                                                        """);
+
+    [Theory]
+    [InlineData("""mel.LogInformation("User {Name} has {Count} items", text, missing);""")]
+    [InlineData("""mel.LogInformation("User {Name} has {Count} items", missing, text);""")]
+    [InlineData("""mel.LogInformation("User {Name} {Kind} {Count}", "admin.", text, missing);""")]
+    [InlineData("""mel.LogInformation("User {Name} has {Count} items", $"{id}", missing);""")]
+    [InlineData("""mel.LogInformation(5, "User {Name} has {Count} items", text, missing);""")]
+    [InlineData("""mel.LogError(ex, "User {Name} has {Count} items", text, missing);""")]
+    [InlineData("""nlog.Info("User {Name} has {Count} items", text, missing);""")]
+    [InlineData("""mel.LogInformation("User {|AASL0009:{name}|}", text, missing);""")]
+    [InlineData("""mel.LogInformation({|AASL0007:$"User {id}"|}, text, missing);""")]
+    public Task Value_is_not_mistaken_for_the_template_while_another_is_unresolved(string statement) =>
+        AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using System;
+              using Microsoft.Extensions.Logging;
+              class C
+              {
+                  void M(ILogger<C> mel, NLog.Logger nlog, Exception ex, int id, string text)
+                  {
+                      {{statement}}
+                  }
+              }
+              """);
+
+    // The runtime type of an abstract class is always another one, which often has a ToString().
+    [Theory]
+    [InlineData("""Log.Information("Connected to {EndPoint}", endPoint);""")]
+    [InlineData("""Log.Information("Handling {Shapes}", new[] { shape });""")]
+    [InlineData("""LogContext.PushProperty("EndPoint", endPoint);""")]
+    [InlineData("""Log.Information("Handling {|AASL0002:{Circle}|}", new Circle());""")]
+    public Task Abstract_classes_do_not_need_destructuring(string statement) =>
+        AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using System.Net;
+              using Serilog;
+              using Serilog.Context;
+              abstract class Shape { }
+              class Circle : Shape { }
+              class C
+              {
+                  void M(EndPoint endPoint, Shape shape)
+                  {
+                      {{statement}}
+                  }
+              }
+              """,
+            requireSuccessfulCompilation: true);
+
+    [Theory]
+    [InlineData("class S(ILogger<Other> log) { Other Create() => new(log); }")]
+    [InlineData("""
+                class S
+                {
+                    readonly ILogger<Other> _log;
+                    public S(ILogger<Other> log) => _log = log;
+                    Other Create() => new Other(_log, 1);
+                }
+                """)]
+    [InlineData("""
+                class S
+                {
+                    readonly ILogger<Other> _log;
+                    public S({|AASL0004:ILogger<Other>|} log) => _log = log;
+                    Other Create() { _log.LogInformation("Creating"); return new Other(null!); }
+                }
+                """)]
+    public Task Logger_passed_to_a_created_object_is_not_a_mismatch(string type) =>
+        AnalyzerTestHost.VerifyAsync(
+            $$"""
+              #nullable enable
+              using Microsoft.Extensions.Logging;
+              class Other { public Other(ILogger<Other> log, int id = 0) { } }
+              {{type}}
+              """,
+            requireSuccessfulCompilation: true);
 }

@@ -165,12 +165,19 @@ internal struct TemplateTarget
         return LoggerMessageParameterMapper.IsSpecialPlaceholder(_parameters, propertyName);
     }
 
-    /// <summary>[LoggerMessage] holes bind to parameters by name, so a rename must keep matching one.</summary>
-    public bool CanRenameTo(string name)
+    /// <summary>[LoggerMessage] holes bind to parameters by name, so a rename must keep matching the same one.</summary>
+    public bool CanRename(string current, string suggested)
     {
-        return _known is null || _method is null ||
-               LoggerMessageParameterMapper.FindByPlaceholder(
-                   LoggerMessageParameterMapper.Classify(_method, _known), name) is not null;
+        if (_known is null || _method is null)
+        {
+            return true;
+        }
+
+        var parameters = LoggerMessageParameterMapper.Classify(_method, _known);
+        return !LoggerMessageParameterMapper.IsSpecialPlaceholder(parameters, suggested) &&
+               LoggerMessageParameterMapper.FindByPlaceholder(parameters, suggested) is { } match &&
+               (LoggerMessageParameterMapper.FindByPlaceholder(parameters, current) is not { } bound ||
+                SymbolEqualityComparer.Default.Equals(bound, match));
     }
 
     public ImmutableArray<IParameterSymbol>? GetLoggerMessageTemplateParameters()
@@ -451,12 +458,10 @@ internal static class ConstTemplateMapper
                 continue;
             }
 
-            var tree = identifier.SyntaxTree;
-            var model = ReferenceEquals(tree, callerModel.SyntaxTree)
-                ? callerModel
-                : semanticModels.GetOrAdd(tree, t => callerModel.Compilation.GetSemanticModel(t));
+            var model = GetModel(callerModel, identifier.SyntaxTree, semanticModels);
             var symbol = model.GetSymbolInfo(identifier, cancellationToken).Symbol;
-            if (!SymbolEqualityComparer.Default.Equals(symbol, constSymbol))
+            // `Messages<int>.Message` is a constructed symbol of the same constant.
+            if (!SymbolEqualityComparer.Default.Equals(symbol?.OriginalDefinition, constSymbol))
             {
                 continue;
             }
@@ -470,6 +475,14 @@ internal static class ConstTemplateMapper
 
         return uses == 1;
     }
+
+    internal static SemanticModel GetModel(
+        SemanticModel callerModel,
+        SyntaxTree tree,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels) =>
+        ReferenceEquals(tree, callerModel.SyntaxTree)
+            ? callerModel
+            : semanticModels.GetOrAdd(tree, t => callerModel.Compilation.GetSemanticModel(t));
 
     private static ImmutableDictionary<string, ImmutableArray<SyntaxToken>> IndexIdentifierTokens(
         INamedTypeSymbol containingType,

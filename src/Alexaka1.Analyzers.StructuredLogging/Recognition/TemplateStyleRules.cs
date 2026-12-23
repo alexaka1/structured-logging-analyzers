@@ -124,9 +124,13 @@ internal static class TemplateStyleRules
         for (var i = 0; i < count; i++)
         {
             var suggested = PropertyNaming.Suggest(templateParameters[i].Name, style);
-            if (LoggerMessageParameterMapper.NamesMatch(suggested, templateParameters[i].Name))
+            // The generator ignores case, so `{UserId}` cannot choose between `userId` and `userID`.
+            if (LoggerMessageParameterMapper.NamesMatch(suggested, templateParameters[i].Name) &&
+                ((IMethodSymbol)templateParameters[i].ContainingSymbol).Parameters.Count(p =>
+                    LoggerMessageParameterMapper.NamesMatch(suggested, p.Name)) == 1 &&
+                used.Add(suggested))
             {
-                names[i] = ExpressionPropertyName.Uniquify(suggested, used);
+                names[i] = suggested;
             }
         }
 
@@ -469,7 +473,7 @@ internal static class TemplateStyleRules
                     hole.BindsArgument &&
                     !ContainsWhitespace(hole.PropertyName) &&
                     !MergesWithAnotherHole(named, suggestions, hole.PropertyName, suggested) &&
-                    target.CanRenameTo(suggested)
+                    target.CanRename(hole.PropertyName, suggested)
                         ? "true"
                         : "false");
 

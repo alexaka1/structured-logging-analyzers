@@ -34,6 +34,9 @@ public sealed class ExpressionPropertyNameTests
     [InlineData("new Shop.Order()", "Order", "Order")]
     [InlineData("new global::Order()", "Order", "Order")]
     [InlineData("new List<int>()", "List", "List")]
+    [InlineData("origin.fullSync", "FullSync", "OriginFullSync")]
+    [InlineData("URL.path", "Path", "UrlPath")]
+    [InlineData("user.URLs.Length", "Length", "UserUrlsLength")]
     public void Suggests_leaf_and_qualified_pascal_names(string expression, string leaf, string qualified)
     {
         var syntax = SyntaxFactory.ParseExpression(expression);
@@ -52,6 +55,7 @@ public sealed class ExpressionPropertyNameTests
     [InlineData("this")]
     [InlineData("string.Join(\",\", ids)")]
     [InlineData("new { Test = 1 }")]
+    [InlineData("order.")]
     public void Withholds_when_no_identifier(string expression)
     {
         var syntax = SyntaxFactory.ParseExpression(expression);
