@@ -6,9 +6,10 @@ ZLogger support covers the 1.x string-template overloads. ZLogger 2.x
 interpolated-string-handler APIs have no message template and are not analyzed.
 
 This package is analyzer-only. It adds no runtime or compile-time assembly
-reference to consuming applications. The compile-time Roslyn API floor is
-4.8.0 ([Visual Studio 2022 17.8](https://learn.microsoft.com/visualstudio/extensibility/roslyn-version-support)
-or a newer compiler host). See the
+reference to consuming applications. It needs Visual Studio 2026,
+the .NET 10 SDK, or another host with
+[Roslyn 5.0](https://learn.microsoft.com/visualstudio/extensibility/roslyn-version-support) or newer.
+Your projects can still target older frameworks. See the
 [IDE/compiler policy](https://github.com/alexaka1/structured-logging-analyzers/blob/main/docs/ide-compiler-policy.md).
 
 ## Install

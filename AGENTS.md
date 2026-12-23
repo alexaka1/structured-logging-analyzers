@@ -55,7 +55,7 @@ When communicating, use these terms:
 
 1. **Putting Workspaces in the analyzer.** The analyzer runs inside compiler hosts and must remain independent of Workspaces. Workspaces belongs in `Alexaka1.Analyzers.StructuredLogging.CodeFixes`, nowhere else.
 2. **Shipping runtime assets.** A normal project reference or package tweak can quietly add `lib` files, Roslyn dependencies, or analyzer DLLs to consumer output. Pack the real package and inspect the package tests whenever layout could change.
-3. **Raising the host floor by accident.** Production code compiles against Roslyn 4.8.0 so it loads in Visual Studio 2022 17.8 and newer hosts. The .NET 11 test host is not permission to use newer Roslyn APIs.
+3. **Raising the host floor by accident.** Production code compiles against Roslyn 5.0.0 so it loads in Visual Studio 2026 18.0, every .NET 10 SDK, and newer hosts. The .NET 11 test host is not permission to use newer Roslyn APIs.
 
 ## Hit every surface
 

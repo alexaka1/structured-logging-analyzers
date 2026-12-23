@@ -65,7 +65,7 @@
     },
     {
       description: [
-        "Keep the analyzer compile-time Roslyn API at the VS 2022 17.8 floor",
+        "Keep the analyzer compile-time Roslyn API at the VS 2026 18.0 and .NET 10.0.1xx SDK floor",
       ],
       matchManagers: ["nuget"],
       matchPackageNames: [
@@ -76,8 +76,8 @@
     },
     {
       description: [
-        "Keep Microsoft.CodeAnalysis.Analyzers on the 3.x line used with the 4.8 API floor",
-        "5.x is version-aligned with Roslyn 5 / VS 2026 and groups as dotnet-monorepo",
+        "Keep Microsoft.CodeAnalysis.Analyzers on the 3.x line",
+        "5.x is version-aligned with Roslyn and groups as dotnet-monorepo",
       ],
       matchManagers: ["nuget"],
       matchPackageNames: [
@@ -87,7 +87,7 @@
     },
     {
       description: [
-        "Do not major-bump other Microsoft.CodeAnalysis.* packages; 5.x is Roslyn 5 / VS 2026",
+        "Do not major-bump other Microsoft.CodeAnalysis.* packages; their version is the Roslyn floor",
       ],
       matchManagers: ["nuget"],
       matchPackageNames: [

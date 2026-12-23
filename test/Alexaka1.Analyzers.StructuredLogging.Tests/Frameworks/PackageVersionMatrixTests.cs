@@ -120,11 +120,8 @@ public sealed class PackageVersionMatrixTests
 
     [Theory]
     [MemberData(nameof(NLog6Versions))]
-    public Task NLog_6_concrete_logger_analyzes_four_argument_array_overload(string version)
+    public Task NLog_6_concrete_logger_analyzes_four_argument_overload(string version)
     {
-        // Under the Roslyn 4.8 test host, this selects the params object[] overload.
-        // Modern-host C# 13 `params ReadOnlySpan<object?>` diagnostics and code fixes
-        // are covered in PackageAndPerformanceTests.
         return AnalyzerTestHost.VerifyPackageVersionAsync(
             /*lang=csharp*/ """
                             using System;

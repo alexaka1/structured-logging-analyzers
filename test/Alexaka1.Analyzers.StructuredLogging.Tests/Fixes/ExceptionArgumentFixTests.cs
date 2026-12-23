@@ -493,8 +493,8 @@ public sealed class ExceptionArgumentFixTests
     [Fact]
     public Task AASL0005_nlog_concrete_logger_array_overload_moves_exception_and_removes_hole()
     {
-        // Under the Roslyn 4.8 test host + NLog 5.5.1, this binds Info(string, params object[]).
-        // Modern-host NLog 6 `params ReadOnlySpan<object?>` code fixes are covered in PackageAndPerformanceTests.
+        // NLog 5.5.1 binds Info(string, params object[]).
+        // NLog 6 `params ReadOnlySpan<object?>` code fixes are covered in PackageAndPerformanceTests.
         return AnalyzerTestHost.VerifyFixAsync(
             /*lang=csharp*/ """
                             using System;
