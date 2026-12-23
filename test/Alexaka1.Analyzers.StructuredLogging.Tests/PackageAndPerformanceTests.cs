@@ -1280,7 +1280,7 @@ public sealed class PackageAndPerformanceTests
         return stdoutTask.Result + Environment.NewLine + stderrTask.Result;
     }
 
-#pragma warning disable RS1036 // This analyzer exists only as a no-op allocation control.
+#pragma warning disable RS1036, RS1038, RS1041 // This analyzer exists only as a no-op allocation control.
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     private sealed class EmptyAnalyzer : DiagnosticAnalyzer
     {
@@ -1294,7 +1294,7 @@ public sealed class PackageAndPerformanceTests
             context.EnableConcurrentExecution();
         }
     }
-#pragma warning restore RS1036
+#pragma warning restore RS1036, RS1038, RS1041
 
     private static XElement ReadPackageMetadata(PackedPackage package)
     {

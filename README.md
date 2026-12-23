@@ -81,8 +81,8 @@ dotnet pack pack/Alexaka1.Analyzers.StructuredLogging/Package.csproj
 
 The production assemblies target `netstandard2.0`. The sample projects cover
 `net11.0` (including Blazor `.razor` / `.razor.cs`), `netstandard2.0`, and
-SDK-style `net472`. The compile-time Roslyn API floor is 4.8.0 (Visual Studio
-2022 17.8); see [docs/ide-compiler-policy.md](docs/ide-compiler-policy.md).
+SDK-style `net472`. The package needs Roslyn 5.0 or newer (Visual Studio 2026
+or the .NET 10 SDK); see [docs/ide-compiler-policy.md](docs/ide-compiler-policy.md).
 Allocation, telemetry, and concurrency gates are in
 [docs/performance-policy.md](docs/performance-policy.md). Logging-library version
 coverage is exercised by

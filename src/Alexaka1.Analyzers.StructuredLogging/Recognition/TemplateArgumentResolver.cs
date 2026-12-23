@@ -194,9 +194,7 @@ internal static class TemplateArgumentResolver
                     continue;
                 }
 
-                // Roslyn 4.12+ uses ArgumentKind.ParamCollection (4) alongside ParamArray (3);
-                // comparing against Explicit keeps the Roslyn 4.8 compile-time API floor.
-                if (argumentOp.ArgumentKind != ArgumentKind.Explicit && argumentOp.Parameter.IsParams)
+                if (argumentOp.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection)
                 {
                     AddImplicitParamsElements(results, argumentOp, invocation.ArgumentList);
                     continue;
@@ -317,26 +315,16 @@ internal static class TemplateArgumentResolver
             value = conversion.Operand;
         }
 
-        // For array params, elements live in the initializer; for C# 13 params collections
-        // (such as NLog 6 `params ReadOnlySpan<object?>`), they are direct ChildOperations.
-        // Using ChildOperations keeps the Roslyn 4.8 compile-time API floor.
-        IOperation elementContainer;
-        if (value is IArrayCreationOperation arrayCreation)
+        var elements = value switch
         {
-            if (arrayCreation.Initializer is null)
-            {
-                return;
-            }
-
-            elementContainer = arrayCreation.Initializer;
-        }
-        else
-        {
-            elementContainer = value;
-        }
+            IArrayCreationOperation { Initializer: { } initializer } => initializer.ElementValues,
+            // C# 13 params collections, such as NLog 6 `params ReadOnlySpan<object?>`.
+            ICollectionExpressionOperation collection => collection.Elements,
+            _ => ImmutableArray<IOperation>.Empty
+        };
 
         var expanded = new List<BoundTemplateArgument>();
-        foreach (var element in elementContainer.ChildOperations)
+        foreach (var element in elements)
         {
             if (!TryBindExpandedElement(element, argumentOp.Parameter, argumentList, out var bound))
             {
