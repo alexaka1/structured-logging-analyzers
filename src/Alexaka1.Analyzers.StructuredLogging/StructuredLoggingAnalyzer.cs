@@ -630,12 +630,22 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
     {
         var model = context.SemanticModel;
         var isStatic = (method.ReducedFrom ?? method).IsStatic;
+        var position = context.Node.SpanStart;
         // `Write(...)` in an instance method can call static and instance overloads.
         var allowsBoth = ((InvocationExpressionSyntax)context.Node).Expression is SimpleNameSyntax &&
-                         context.ContainingSymbol is { IsStatic: false };
-        foreach (var member in model.LookupSymbols(context.Node.SpanStart, method.ContainingType, method.Name))
+                         IsInInstanceMethod(model.GetEnclosingSymbol(position, context.CancellationToken));
+        // Protected overloads of a base class are only accessible through the calling type.
+        INamedTypeSymbol? type = context.ContainingSymbol?.ContainingType;
+        while (type is not null && !SymbolEqualityComparer.Default.Equals(type, method.ContainingType))
+        {
+            type = type.BaseType;
+        }
+
+        var container = type is null ? method.ContainingType : context.ContainingSymbol!.ContainingType;
+        foreach (var member in model.LookupSymbols(position, container, method.Name))
         {
             if (member is not IMethodSymbol candidate ||
+                (method.ReducedFrom is not null && !candidate.IsExtensionMethod) ||
                 (candidate.IsStatic != isStatic && !allowsBoth) ||
                 candidate.Parameters.FirstOrDefault(p => p.Name == templateParameterName) is not { } template)
             {
@@ -647,7 +657,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 if (parameter.Ordinal < template.Ordinal &&
                     LoggerMessageParameterMapper.IsException(parameter.Type, known) &&
                     (parameter.Type is ITypeParameterSymbol typeParameter
-                        ? typeParameter.ConstraintTypes.All(Accepts)
+                        ? typeParameter.ConstraintTypes.All(constraint =>
+                            !LoggerMessageParameterMapper.IsException(constraint, known) || Accepts(constraint))
                         : Accepts(parameter.Type)))
                 {
                     return true;
@@ -657,7 +668,17 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
 
         return false;
 
-        bool Accepts(ITypeSymbol type) => model.ClassifyConversion(exception, type).IsImplicit;
+        bool Accepts(ITypeSymbol target) => model.ClassifyConversion(exception, target).IsImplicit;
+    }
+
+    private static bool IsInInstanceMethod(ISymbol? symbol)
+    {
+        while (symbol is IMethodSymbol { IsStatic: false })
+        {
+            symbol = symbol.ContainingSymbol;
+        }
+
+        return symbol is INamedTypeSymbol;
     }
 
     private static void AnalyzeStringScope(SyntaxNodeAnalysisContext context, InvocationExpressionSyntax invocation)

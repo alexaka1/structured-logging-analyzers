@@ -291,10 +291,31 @@ public sealed class DetectionTests
     public Task Explicit_type_arguments_do_not_hide_the_exception_overload() =>
         VerifyStatementAsync("""nlog.Error<Exception>("{A}", {|AASL0005:ex|});""");
 
+    [Fact]
+    public Task Protected_exception_overload_is_found_from_a_derived_type() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using System;
+                        using Serilog.Core;
+                        abstract class ServiceBase
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            protected void LogError(string template, params object[] args) { }
+                            [MessageTemplateFormatMethod("template")]
+                            protected void LogError(Exception ex, string template, params object[] args) { }
+                        }
+                        class Service : ServiceBase
+                        {
+                            void M(Exception ex, int id) => LogError("Failed {Id} {Ex}", id, {|AASL0005:ex|});
+                        }
+                        """,
+        requireSuccessfulCompilation: true);
+
     [Theory]
-    [InlineData("static", "ex")]
-    [InlineData("", "{|AASL0005:ex|}")]
-    public Task Unqualified_call_needs_a_callable_exception_overload(string modifier, string argument) =>
+    [InlineData("static void M(Exception ex) => Write(\"{E}\", ex);")]
+    [InlineData("void M(Exception ex) => Write(\"{E}\", {|AASL0005:ex|});")]
+    [InlineData("void M() { static void Local(Exception ex) => Write(\"{E}\", ex); }")]
+    [InlineData("Action<Exception> report = ex => Write(\"{E}\", ex);")]
+    public Task Unqualified_call_needs_a_callable_exception_overload(string caller) =>
         AnalyzerTestHost.VerifyAsync(
             $$"""
               using System;
@@ -305,7 +326,7 @@ public sealed class DetectionTests
                   static void Write(string template, params object[] args) { }
                   [MessageTemplateFormatMethod("template")]
                   void Write(Exception error, string template, params object[] args) { }
-                  {{modifier}} void M(Exception ex) => Write("{E}", {{argument}});
+                  {{caller}}
               }
               """,
             requireSuccessfulCompilation: true);

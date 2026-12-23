@@ -113,7 +113,8 @@ internal static class PropertyArgumentMapper
     /// </summary>
     public static bool IsTemplateValue(IParameterSymbol parameter) =>
         parameter.IsParams ||
-        parameter.OriginalDefinition.Type is { SpecialType: SpecialType.System_Object } or ITypeParameterSymbol ||
+        parameter.OriginalDefinition.Type is { SpecialType: SpecialType.System_Object } or ITypeParameterSymbol
+            or IDynamicTypeSymbol ||
         parameter.ContainingSymbol is not IMethodSymbol { Parameters: var parameters } ||
         !parameters[parameters.Length - 1].IsParams;
 

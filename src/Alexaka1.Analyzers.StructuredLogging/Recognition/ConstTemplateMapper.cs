@@ -174,7 +174,8 @@ internal struct TemplateTarget
         }
 
         var parameters = LoggerMessageParameterMapper.Classify(_method, _known);
-        return LoggerMessageParameterMapper.FindByPlaceholder(parameters, suggested) is { } match &&
+        return !LoggerMessageParameterMapper.IsSpecialPlaceholder(parameters, suggested) &&
+               LoggerMessageParameterMapper.FindByPlaceholder(parameters, suggested) is { } match &&
                (LoggerMessageParameterMapper.FindByPlaceholder(parameters, current) is not { } bound ||
                 SymbolEqualityComparer.Default.Equals(bound, match));
     }

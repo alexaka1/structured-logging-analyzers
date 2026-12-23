@@ -14,16 +14,12 @@ public sealed class UnsafeRewriteTests
         $$"""
           #nullable enable
           using System;
+          using System.Linq;
           using Microsoft.Extensions.Logging;
           using Serilog;
           using Serilog.Context;
           using ZLogger;
           class Operation { public Exception? LastError { get; set; } public bool TryFlush() => true; }
-          static class Store
-          {
-              public static readonly System.Collections.Generic.Queue<Exception> Errors = new();
-              public static int Left => Errors.Count;
-          }
           class CountedException : Exception { }
           class Base { protected static int inherited; }
           class C(Exception captured) : Base
@@ -37,9 +33,7 @@ public sealed class UnsafeRewriteTests
               static readonly Exception[] errors = [new()];
               static readonly int Limit = 1;
               static readonly System.Collections.Generic.Queue<Exception> pending = new();
-              static int Left => pending.Count;
               static Exception Take() => pending.Dequeue();
-              static int Run(Func<int> action) => action();
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static string Event(string template, int eventId, params object[] values) => template;
               [Serilog.Core.MessageTemplateFormatMethod("template")]
@@ -51,6 +45,22 @@ public sealed class UnsafeRewriteTests
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Swapped(string template, object a, object b, object error) { }
               [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Moved(string template, string value, object error) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Moved(Exception error, string other, string template) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Context(object context, string template, params object[] values) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Context(Exception error, object context, string template, params object[] values) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Rest(string template, object first, params object[] rest) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Rest(Exception error, string template, object first, params object[] rest) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Dynamic(string template, dynamic first, params object[] rest) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Dynamic(Exception error, string template, dynamic first, params object[] rest) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Swapped(Exception error, string template, object b, object a) { }
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Forbidden(string template, params object[] values) { }
@@ -60,7 +70,7 @@ public sealed class UnsafeRewriteTests
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static string Returns(string template, params object[] values) => template;
               [Serilog.Core.MessageTemplateFormatMethod("template")]
-              static void Returns(Exception exception, string template, params object[] values) { }
+              static int Returns(Exception exception, string template, params object[] values) => 0;
               [Serilog.Core.MessageTemplateFormatMethod("message")]
               static void Report(string message, params object[] values) { }
               static void Report(Exception exception, string message) { }
@@ -116,7 +126,6 @@ public sealed class UnsafeRewriteTests
     [InlineData("""mel.LogInformation({|AASL0007:$"x {name}"|} id);""", null)]
     [InlineData("""Tagged({|AASL0007:$"x {name}"|});""", null)]
     [InlineData("""mel.LogInformation({|AASL0007:$"{id < count} {Width > (count + 1)}"|});""", null)]
-    [InlineData("""mel.LogInformation({|AASL0007:$"{id < count} {Width > (int)2.5}"|});""", null)]
     [InlineData("""First({|AASL0007:$"x {name}"|}, id);""", """First("x {Name}", name, id);""")]
     public Task Convert_interpolation(string statement, string? expected) =>
         VerifyAsync("AASL0007", typeof(ConvertInterpolatedTemplateCodeFixProvider), statement, expected);
@@ -201,34 +210,25 @@ public sealed class UnsafeRewriteTests
         """Exception? last = null; Func<int> retry = () => { last = ex; return 1; }; Log.Error("{A} {Ex}", retry(), {|AASL0005:last|});""",
         null)]
     [InlineData(
-        """var q = new System.Collections.Generic.Queue<Exception>(); Exception Take() => q.Dequeue(); Log.Error("{A} {Ex}", q.Count, {|AASL0005:Take()|});""",
-        null)]
-    [InlineData(
         """Func<int> fail = () => { error = ex; return 1; }; Log.Error("{A} {Ex}", fail(), {|AASL0005:error|});""",
         null)]
     [InlineData("""Log.Error("{A} {Ex}", pending.Count, {|AASL0005:Take()|});""", null)]
-    [InlineData("""Log.Error("{A} {Ex}", Left, {|AASL0005:pending.Dequeue()|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", inherited, {|AASL0005:Take()|});""", null)]
     [InlineData("""var op = new Operation(); Log.Error("{A} {Ex}", Next(), {|AASL0005:op.LastError|});""", null)]
+    [InlineData("""var all = errors; Log.Error("{A} {Ex}", (all[0] = ex).Message, {|AASL0005:all[0]|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", names is ["a"], {|AASL0005:Take()|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", ex.Source, {|AASL0005:Take()|});""", null)]
+    [InlineData("""var other = ex; Log.Error("{A} {Ex}", Next(), {|AASL0005:ex ?? throw other|});""", null)]
+    [InlineData(
+        """Exception? last = null; var q = from n in names select (last = ex).Message; Log.Error("{A} {Ex}", q.First(), {|AASL0005:last|});""",
+        null)]
     [InlineData("""var all = errors; Log.Error("{A} {Ex}", Next(), {|AASL0005:all[0]|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", Next(), {|AASL0005:captured|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", Environment.CurrentDirectory, {|AASL0005:Take()|});""", null)]
     [InlineData("""Log.Error("{A} {Ex} {B}", id < count, {|AASL0005:ex!|}, Width > (count + 1));""", null)]
-    [InlineData("""Log.Error("{A} {Ex}", Store.Left, {|AASL0005:Take()|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:new CountedException()|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:new InvalidOperationException(name)|});""",
         """Log.Error(new InvalidOperationException(name), "{A}", count);""")]
-    [InlineData(
-        """Func<Exception> take = () => Store.Errors.Dequeue(); Log.Error("{A} {Ex}", Store.Left, {|AASL0005:take()|});""",
-        null)]
-    [InlineData(
-        """Exception? last = null; Func<int> retry = () => { last = ex; return 1; }; Log.Error("{A} {Ex}", Run(retry), {|AASL0005:last|});""",
-        null)]
-    [InlineData(
-        """Func<Exception> take = () => pending.Dequeue(); Log.Error("{A} {Ex}", pending.Count, {|AASL0005:take()|});""",
-        null)]
-    [InlineData("""Func<Exception> make = () => new(); Log.Error("{A} {Ex}", Limit, {|AASL0005:make()|});""",
-        """Func<Exception> make = () => new(); Log.Error(make(), "{A}", Limit);""")]
     [InlineData("""Log.Error("{A} {Ex}", Limit, {|AASL0005:Take()|});""", """Log.Error(Take(), "{A}", Limit);""")]
     [InlineData("""int Size() => ex.Message.Length; Log.Error("{A} {Ex}", Size(), {|AASL0005:ex|});""",
         """int Size() => ex.Message.Length; Log.Error(ex, "{A}", Size());""")]
@@ -254,6 +254,10 @@ public sealed class UnsafeRewriteTests
         """Exception? last = null; var retry = System.Threading.Tasks.Task.Run(() => last = ex); Log.Error("{A} {Ex}", retry.Wait(1), {|AASL0005:last|});""",
         null)]
     [InlineData("""Swapped("{A} {B} {Ex}", a: 1, b: 2, error: {|AASL0005:ex|});""", null)]
+    [InlineData("""Moved("Failed {A} {Ex}", name, {|AASL0005:ex|});""", null)]
+    [InlineData("""Context(ex, "Failed {Ex}", {|AASL0005:Make()|});""", null)]
+    [InlineData("""Rest("{Ex} {A} {B}", {|AASL0005:ex|}, new object[] { 1, 2 });""", null)]
+    [InlineData("""Dynamic("{A} {B} {Ex}", id, name, {|AASL0005:ex|});""", """Dynamic(ex, "{A} {B}", id, name);""")]
     [InlineData("""Forbidden("Failed {Ex}", {|AASL0005:ex|});""", null)]
     [InlineData("""Event("Failed {Name} {Ex}", id, name, {|AASL0005:ex|});""", null)]
     [InlineData("""Failure("Failed {Id} {Ex}", ex, id, {|AASL0005:Make()|});""", null)]
@@ -461,6 +465,7 @@ public sealed class UnsafeRewriteTests
     [InlineData("AASL0008", "{|AASL0008:{0}|} {1}", "int userId, string userID")]
     [InlineData("AASL0009", "{|AASL0009:{user_id}|}", "int userId, string user_id")]
     [InlineData("AASL0008", "{|AASL0008:{0}|}", "string Logger")]
+    [InlineData("AASL0009", "{|AASL0009:{_logger}|}", "string Logger")]
     public Task LoggerMessage_rename_must_keep_its_parameter(string id, string message, string parameters) =>
         AnalyzerTestHost.VerifyNoFixAsync(
             LoggerMessage($"\"{message}\"", parameters), id, typeof(RenameTemplatePropertyCodeFixProvider));

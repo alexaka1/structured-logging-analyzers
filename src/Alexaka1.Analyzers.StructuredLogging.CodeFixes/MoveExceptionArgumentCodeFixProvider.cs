@@ -195,7 +195,17 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        if (!KeepsOtherParameters(invocation, arguments, template.Value, exceptionArgument, bound, cancellationToken))
+        var boundTemplateName =
+            new LoggingInvocationClassifier(boundKnown).GetTemplateParameterName(bound.Method) ?? templateParameterName;
+        if (!KeepsParameters(
+                invocation,
+                arguments,
+                template.Value,
+                exceptionArgument,
+                bound,
+                boundTemplateName,
+                boundKnown,
+                cancellationToken))
         {
             return null;
         }
@@ -675,7 +685,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             (writtenByException ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default)).Add(symbol);
         }
 
-        var exceptionRunsCode = RunsCode(exceptionArgument.Expression);
+        var exceptionRunsCode = CodeIn(exceptionArgument.Expression).Any();
         for (var i = templateIndex; i < exceptionIndex; i++)
         {
             var argFlow = model.AnalyzeDataFlow(arguments[i].Expression);
@@ -685,16 +695,10 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             }
 
             // Side effects make the order observable, as does reading a value that a call can change.
-            var argumentRunsCode = RunsCode(arguments[i].Expression);
+            var argumentRunsCode = CodeIn(arguments[i].Expression).Any();
             if ((exceptionRunsCode && argumentRunsCode) ||
                 CanChange(model, exceptionArgument.Expression, arguments[i].Expression, known) ||
                 CanChange(model, arguments[i].Expression, exceptionArgument.Expression, known))
-            {
-                return true;
-            }
-
-            if (AssignsMemberUsedBy(model, arguments[i].Expression, exceptionArgument.Expression) ||
-                AssignsMemberUsedBy(model, exceptionArgument.Expression, arguments[i].Expression))
             {
                 return true;
             }
@@ -749,46 +753,15 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         return false;
     }
 
-    // Data-flow analysis covers locals and parameters but not fields and properties.
-    private static bool AssignsMemberUsedBy(SemanticModel model, ExpressionSyntax writer, ExpressionSyntax reader)
-    {
-        foreach (var node in writer.DescendantNodesAndSelf())
-        {
-            var target = node switch
-            {
-                AssignmentExpressionSyntax assignment => assignment.Left,
-                ArgumentSyntax argument when !argument.RefKindKeyword.IsKind(SyntaxKind.None) => argument.Expression,
-                PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.PreIncrementExpression) ||
-                                                        prefix.IsKind(SyntaxKind.PreDecrementExpression) =>
-                    prefix.Operand,
-                PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.PostIncrementExpression) ||
-                                                          postfix.IsKind(SyntaxKind.PostDecrementExpression) =>
-                    postfix.Operand,
-                _ => null
-            };
-            if (target is not null &&
-                model.GetSymbolInfo(LiteralSpanMapper.Unwrap(target)).Symbol is
-                    { Kind: SymbolKind.Field or SymbolKind.Property } member &&
-                reader.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(name =>
-                    name.Identifier.ValueText == member.Name &&
-                    SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, member)))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    // Unknown code can change everything except constants, readonly fields, exceptions, and variables that no
-    // lambda or local function assigns.
+    // Code can change everything except constants, readonly fields, inner exceptions, and variables that no lambda or
+    // local function assigns.
     private static bool CanChange(
         SemanticModel model,
         ExpressionSyntax caller,
         ExpressionSyntax reader,
         KnownSymbols known)
     {
-        if (!caller.DescendantNodesAndSelf().Any(node => IsCall(node) && !IsExceptionMember(model, node, known)))
+        if (!CodeIn(caller).Any(node => !IsExceptionMember(model, node, known)))
         {
             return false;
         }
@@ -796,14 +769,15 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         var locals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         foreach (var node in reader.DescendantNodesAndSelf(node => node is not AnonymousFunctionExpressionSyntax))
         {
-            if (node is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax)
+            if (node is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax or ListPatternSyntax)
             {
                 return true;
             }
 
             switch (node is IdentifierNameSyntax ? model.GetSymbolInfo(node).Symbol : null)
             {
-                case IPropertySymbol when !IsExceptionMember(model, node, known):
+                case IPropertySymbol property
+                    when property.Name != "InnerException" || !IsExceptionMember(model, node, known):
                 case IFieldSymbol { IsConst: false, IsReadOnly: false }:
                 // The parameter of a primary constructor is a field in the rest of the type.
                 case IParameterSymbol
@@ -831,7 +805,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         {
             var flow = node switch
             {
-                AnonymousFunctionExpressionSyntax lambda => model.AnalyzeDataFlow(lambda),
+                AnonymousFunctionExpressionSyntax or QueryExpressionSyntax =>
+                    model.AnalyzeDataFlow((ExpressionSyntax)node),
                 LocalFunctionStatementSyntax { Body: { } body } => model.AnalyzeDataFlow(body),
                 LocalFunctionStatementSyntax { ExpressionBody.Expression: { } body } => model.AnalyzeDataFlow(body),
                 _ => null
@@ -855,46 +830,44 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         LoggerMessageParameterMapper.IsException(type, known) &&
         !SymbolEqualityComparer.Default.Equals(member.ContainingAssembly, model.Compilation.Assembly);
 
-    private static bool IsCall(SyntaxNode node) =>
-        node is BaseObjectCreationExpressionSyntax or AwaitExpressionSyntax or InvocationExpressionSyntax
-        {
-            Expression: not IdentifierNameSyntax { Identifier.ValueText: "nameof" }
-        };
-
-    private static bool RunsCode(ExpressionSyntax expression)
-    {
-        foreach (var node in expression.DescendantNodesAndSelf(node => node is not AnonymousFunctionExpressionSyntax))
-        {
-            if (IsCall(node) || node is AssignmentExpressionSyntax ||
-                node.IsKind(SyntaxKind.PreIncrementExpression) || node.IsKind(SyntaxKind.PostIncrementExpression) ||
-                node.IsKind(SyntaxKind.PreDecrementExpression) || node.IsKind(SyntaxKind.PostDecrementExpression))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    // Calls, writes, and throws. A lambda does not run where it is written.
+    private static IEnumerable<SyntaxNode> CodeIn(ExpressionSyntax expression) =>
+        expression.DescendantNodesAndSelf(node => node is not AnonymousFunctionExpressionSyntax)
+            .Where(node => node is BaseObjectCreationExpressionSyntax or AwaitExpressionSyntax
+                               or AssignmentExpressionSyntax or ThrowExpressionSyntax or InvocationExpressionSyntax
+                               {
+                                   Expression: not IdentifierNameSyntax { Identifier.ValueText: "nameof" }
+                               } ||
+                           node.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PostIncrementExpression
+                               or SyntaxKind.PreDecrementExpression or SyntaxKind.PostDecrementExpression);
 
     // Without its exception, `Audit(string template, int eventId, params object[] values)` can become an overload
     // that has no `eventId` and logs it as the first value.
-    private static bool KeepsOtherParameters(
+    private static bool KeepsParameters(
         InvocationExpressionSyntax invocation,
         List<BoundTemplateArgument> arguments,
         BoundTemplateArgument template,
         ArgumentSyntax exceptionArgument,
         RewrittenInvocation bound,
+        string boundTemplateName,
+        KnownSymbols boundKnown,
         CancellationToken cancellationToken)
     {
         // The exception now takes the place of the template in the argument list.
-        var movedTemplate =
-            bound.Syntax.ArgumentList.Arguments[invocation.ArgumentList.Arguments.IndexOf(template.Argument) + 1];
+        var index = invocation.ArgumentList.Arguments.IndexOf(template.Argument);
+        var movedException = bound.Syntax.ArgumentList.Arguments[index];
+        var movedTemplate = bound.Syntax.ArgumentList.Arguments[index + 1];
         var movedArguments =
             TemplateArgumentResolver.MapArguments(bound.Model, bound.Syntax, bound.Method, cancellationToken);
-        return LaterArguments(arguments.FindAll(argument => argument.Argument != exceptionArgument), template.Argument)
-            .SequenceEqual(LaterArguments(movedArguments, movedTemplate));
+        return movedArguments.Any(argument => argument.Argument == movedException &&
+                                              LoggerMessageParameterMapper.IsException(argument.Parameter.Type,
+                                                  boundKnown)) &&
+               movedArguments.Any(argument => argument.Argument == movedTemplate &&
+                                              argument.Parameter.Name == boundTemplateName) &&
+               LaterArguments(arguments.FindAll(argument => argument.Argument != exceptionArgument), template.Argument)
+                   .SequenceEqual(LaterArguments(movedArguments, movedTemplate));
 
-        static IEnumerable<(string?, string)> LaterArguments(
+        static IEnumerable<(string?, bool, string)> LaterArguments(
             List<BoundTemplateArgument> arguments, ArgumentSyntax template)
         {
             var ordinal = arguments.Find(argument => argument.Argument == template).Ordinal;
@@ -902,6 +875,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 .OrderBy(argument => argument.Ordinal)
                 .Select(argument => (
                     PropertyArgumentMapper.IsTemplateValue(argument.Parameter) ? null : argument.Parameter.Name,
+                    argument.Parameter.IsParams && !argument.ExpandedParamsElement,
                     argument.Expression.ToString()));
         }
     }
