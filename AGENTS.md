@@ -124,6 +124,14 @@ dotnet build samples/Net11Example/Net11Example.csproj -c Release
 dotnet build samples/Net11BlazorExample/Net11BlazorExample.csproj -c Release
 ```
 
+To find behavior the tests do not cover, run [mutato](https://mutato.dev/docs/) on your changes. It needs the .NET 10 runtime and writes an HTML report to `.mutato/reports`:
+
+```sh
+dotnet mutato --since origin/main
+```
+
+On a pull request, the same report is on the Artifacts tab, and survivors are annotated on their lines. A surviving mutant is a question, not a defect. Add a test when a user would notice the difference. Leave equivalent mutants alone, and do not chase the score.
+
 Do not weaken an assertion to make a test pass. Decide whether the implementation or the documented contract is wrong, then fix the right one.
 
 If you could not run a relevant check, say exactly which check you skipped and why.
