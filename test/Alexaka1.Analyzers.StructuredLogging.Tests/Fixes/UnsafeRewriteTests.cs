@@ -119,6 +119,7 @@ public sealed class UnsafeRewriteTests
     [InlineData("""Log.Error("{A} {Ex}", --count, {|AASL0005:errors[count]|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", (Func<int>)(() => Next()), {|AASL0005:Make()|});""",
         """Log.Error(Make(), "{A}", (Func<int>)(() => Next()));""")]
+    [InlineData("""mel.ZLogErrorWithPayload(ex, "failed {0}", {|AASL0005:Make()|});""", null)]
     [InlineData("""mel.ZLogError("{{x}} {0}", {|AASL0005:ex|});""", null)]
     [InlineData("""nlog.Error("{Ex} {0} {Name}", {|AASL0005:ex|}, id, name);""", null)]
     [InlineData("""Log.Error("{A} {Ex}", (error = ex).Message, {|AASL0005:error|});""", null)]
@@ -229,7 +230,7 @@ public sealed class UnsafeRewriteTests
     [Theory]
     [InlineData("string M() { var Message = \"\"; return Message; }", true)]
     [InlineData("string M() => Message;", false)]
-    public Task Shared_constants_are_not_rewritten(string otherMember, bool isExclusive)
+    public Task Constant_is_rewritten_only_when_nothing_else_uses_it(string otherMember, bool isExclusive)
     {
         string Source(string hole) =>
             $$"""

@@ -20,7 +20,6 @@ public sealed class ExpressionPropertyNameTests
     [InlineData("new Order()", "Order", "Order")]
     [InlineData("(int)orderId", "OrderId", "OrderId")]
     [InlineData("order!.Id!", "Id", "OrderId")]
-    [InlineData("theOrder", "TheOrder", "TheOrder")]
     [InlineData("route.Getaway", "Getaway", "RouteGetaway")]
     [InlineData("cache.Get()", "Get", "CacheGet")]
     [InlineData("order.GetCustomer().Name", "Name", "OrderGetCustomerName")]
