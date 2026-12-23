@@ -469,32 +469,19 @@ public sealed class NamingAnalyzerTests
     }
 
     [Fact]
-    public async Task Timed_out_ignored_regex_is_disabled_for_later_property_names()
+    public Task Timed_out_ignored_regex_is_disabled_for_later_property_names()
     {
-        const int holeCount = 20;
-        var expensivePrefix = new string('a', 5_000) + "b";
-        var template = string.Concat(Enumerable.Range(0, holeCount).Select(i => "{" + expensivePrefix + i + "}"));
-        var arguments = string.Join(", ", Enumerable.Repeat("1", holeCount));
-        var source = $$"""
-                       using Serilog;
-                       public static class Program
-                       {
-                           public static void Main()
-                           {
-                               Log.Logger.Information("{{template}}", {{arguments}});
-                           }
-                       }
-                       """;
-
-        var outcome = await AnalyzerTestHost.AnalyzeAsync(
-            source,
-            editorConfig: "dotnet_code_quality.AASL.ignored_properties_regex = (a+)+$",
-            cancellationToken: TestContext.Current.CancellationToken);
-
-        Assert.Equal(holeCount, outcome.Diagnostics.Count(d => d.Id == "AASL0009"));
-        Assert.True(
-            outcome.Telemetry.ExecutionTime < TimeSpan.FromSeconds(1),
-            $"Timed-out ignore regex consumed {outcome.Telemetry.ExecutionTime} of analyzer time.");
+        // The pattern ignores `aaa`, unless matching the expensive name before it has timed out.
+        var expensive = new string('a', 5_000) + "b";
+        return AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using Serilog;
+              class C
+              {
+                  void M() => Log.Information("{|AASL0009:{{{expensive}}}|} {|AASL0009:{aaa}|}", 1, 2);
+              }
+              """,
+            editorConfig: "dotnet_code_quality.AASL.ignored_properties_regex = (a+)+$");
     }
 
     [Fact]

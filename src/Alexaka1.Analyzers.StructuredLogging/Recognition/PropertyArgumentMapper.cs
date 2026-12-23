@@ -153,13 +153,6 @@ internal static class PropertyArgumentMapper
                 }
 
                 break;
-            case InitializerExpressionSyntax initializer:
-                foreach (var item in initializer.Expressions)
-                {
-                    elements.Add(item);
-                }
-
-                break;
             case CollectionExpressionSyntax collection:
                 foreach (var item in collection.Elements)
                 {

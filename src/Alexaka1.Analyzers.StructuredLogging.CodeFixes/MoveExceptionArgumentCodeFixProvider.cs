@@ -132,12 +132,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         var exceptionArgument = FindExceptionArgument(invocation, diagnostic.Location.SourceSpan);
-        if (exceptionArgument is null ||
-            HasEarlierExceptionArgument(
-                arguments,
-                template.Value.Parameter,
-                exceptionArgument,
-                known))
+        if (exceptionArgument is null)
         {
             return null;
         }
@@ -894,34 +889,6 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             }
 
             if (LoggerMessageParameterMapper.IsException(parameter.Type, known))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool HasEarlierExceptionArgument(
-        List<BoundTemplateArgument> arguments,
-        IParameterSymbol templateParameter,
-        ArgumentSyntax exceptionArgument,
-        KnownSymbols known)
-    {
-        if (known.Exception is null)
-        {
-            return false;
-        }
-
-        foreach (var argument in arguments)
-        {
-            if (argument.Argument == exceptionArgument)
-            {
-                continue;
-            }
-
-            if (argument.Parameter.Ordinal < templateParameter.Ordinal &&
-                LoggerMessageParameterMapper.IsException(argument.Parameter.Type, known))
             {
                 return true;
             }

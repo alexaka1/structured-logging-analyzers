@@ -98,12 +98,6 @@ internal static class MessageTemplateParser
                 return i;
             }
 
-            if (c == '}' && i + 1 < template.Length && template[i + 1] == '}')
-            {
-                i += 2;
-                continue;
-            }
-
             i++;
         }
 

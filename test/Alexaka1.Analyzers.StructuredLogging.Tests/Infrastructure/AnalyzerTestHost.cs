@@ -98,7 +98,8 @@ internal static class AnalyzerTestHost
         var compilationWithAnalyzers = compilation.WithAnalyzers(
             ImmutableArray.Create(Analyzer),
             options);
-        return await compilationWithAnalyzers.GetAnalyzerDiagnosticsAsync().ConfigureAwait(false);
+        return AssertAnalyzerDidNotThrow(
+            await compilationWithAnalyzers.GetAnalyzerDiagnosticsAsync().ConfigureAwait(false));
     }
 
     public static async Task<ImmutableArray<Diagnostic>> GetWorkspaceDiagnosticsAsync(
@@ -278,6 +279,14 @@ internal static class AnalyzerTestHost
             requireSuccessfulCompilation: true);
     }
 
+    // Roslyn reports an analyzer exception as AD0001, which a filter on AASL diagnostics would hide.
+    private static ImmutableArray<Diagnostic> AssertAnalyzerDidNotThrow(ImmutableArray<Diagnostic> diagnostics)
+    {
+        Assert.Empty(diagnostics.Where(diagnostic => diagnostic.Id == "AD0001")
+            .Select(diagnostic => diagnostic.ToString()));
+        return diagnostics;
+    }
+
     internal static void AssertCompilationSucceeded(Compilation compilation, string context)
     {
         // Test compilations do not run source generators, so unimplemented
@@ -298,7 +307,8 @@ internal static class AnalyzerTestHost
         var compilationWithAnalyzers = compilation.WithAnalyzers(
             ImmutableArray.Create(Analyzer),
             document.Project.AnalyzerOptions);
-        return await compilationWithAnalyzers.GetAnalyzerDiagnosticsAsync().ConfigureAwait(false);
+        return AssertAnalyzerDidNotThrow(
+            await compilationWithAnalyzers.GetAnalyzerDiagnosticsAsync().ConfigureAwait(false));
     }
 
     public static async Task VerifyFixAsync(

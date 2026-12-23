@@ -27,6 +27,10 @@ public sealed class UnsafeRewriteTests
               static Exception Fail() { count++; return new Exception(); }
               static Exception Make() => new Exception();
               static Exception? error;
+              static readonly Exception[] errors = [new()];
+              [Serilog.Core.MessageTemplateFormatMethod("message")]
+              static void Report(string message, params object[] values) { }
+              static void Report(Exception exception, string message) { }
               static bool TryRead(out Exception? e) { e = null; return true; }
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Audit(string template, params object[] values) { }
@@ -81,6 +85,13 @@ public sealed class UnsafeRewriteTests
     [InlineData("""Log.Error("{A} {Ex}", id, {|AASL0005:Make()|});""", """Log.Error(Make(), "{A}", id);""")]
     [InlineData("""Log.Error("{A} {Ex}", Next(), {|AASL0005:Make()|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:Fail()|});""", null)]
+    [InlineData("""var e = ex; Log.Error("{A} {Ex}", e.Message, {|AASL0005:e = ex.InnerException!|});""", null)]
+    [InlineData("""var n = 1; Log.Error("{A} {Ex}", n, {|AASL0005:(n = 2) > 1 ? ex : ex.InnerException|});""", null)]
+    [InlineData("""int n; Log.Error("{A} {Ex}", n = 1, {|AASL0005:(n = 2) > 1 ? ex : ex.InnerException|});""", null)]
+    [InlineData(
+        """var e = ex; Log.Error<Func<string>, Exception>("{A} {Ex}", () => e.Message, {|AASL0005:e = ex.InnerException!|});""",
+        null)]
+    [InlineData("""Log.Error("{A} {Ex}", count++, {|AASL0005:ex|});""", """Log.Error(ex, "{A}", count++);""")]
     [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:ex.GetBaseException()|});""",
         """Log.Error(ex.GetBaseException(), "{A}", count);""")]
     [InlineData("""Log.Error("{١} {Id}", {|AASL0005:ex|}, id);""", """Log.Error(ex, "{Id}", id);""")]
@@ -96,6 +107,18 @@ public sealed class UnsafeRewriteTests
         """mel.LogError(ex, "{Id, 5}", id);""")]
     [InlineData("""mel.LogError("{{Hi}} {Ex}", {|AASL0005:ex|});""", null)]
     [InlineData("""mel.LogError("{{Hi}}", {|AASL0005:ex|});""", null)]
+    [InlineData("""mel.LogError("{{Hi}} {A} {Ex}", id, {|AASL0005:ex|});""",
+        """mel.LogError(ex, "{{Hi}} {A}", id);""")]
+    [InlineData("""mel.LogError("a {A}", id, {|AASL0005:ex|});""", """mel.LogError(ex, "a {A}", id);""")]
+    [InlineData("""Log.Error("{0} {1}", id, {|AASL0005:ex|});""", """Log.Error(ex, "{0}", id);""")]
+    [InlineData("""Log.Error("{A} {0}", id, name, {|AASL0005:ex|});""", """Log.Error(ex, "{A} {0}", id, name);""")]
+    [InlineData("""Report("Failed {Ex}", {|AASL0005:ex|});""", """Report(ex, "Failed");""")]
+    [InlineData("""Report("Failed {Ex} {A}", {|AASL0005:ex|}, id);""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", int.TryParse(name, out count), {|AASL0005:errors[count]|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", count++, {|AASL0005:errors[count]|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", --count, {|AASL0005:errors[count]|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", (Func<int>)(() => Next()), {|AASL0005:Make()|});""",
+        """Log.Error(Make(), "{A}", (Func<int>)(() => Next()));""")]
     [InlineData("""mel.ZLogError("{{x}} {0}", {|AASL0005:ex|});""", null)]
     [InlineData("""nlog.Error("{Ex} {0} {Name}", {|AASL0005:ex|}, id, name);""", null)]
     [InlineData("""Log.Error("{A} {Ex}", (error = ex).Message, {|AASL0005:error|});""", null)]
@@ -111,6 +134,11 @@ public sealed class UnsafeRewriteTests
     [InlineData("""Log.Error("{Not A Hole} {Ex} {1}", {|AASL0005:ex|}, id);""", null)]
     [InlineData("""Log.Error("{9Id} {Ex}", {|AASL0005:ex|});""", """Log.Error(ex, "{9Id}");""")]
     [InlineData("""Log.Error("\x1{Ex}a", {|AASL0005:ex|});""", null)]
+    [InlineData("""Log.Error("a1{Ex}b", {|AASL0005:ex|});""", """Log.Error(ex, "a1b");""")]
+    [InlineData("""Log.Error("x1{Ex}a", {|AASL0005:ex|});""", """Log.Error(ex, "x1a");""")]
+    [InlineData("""Log.Error("\t1{Ex}a", {|AASL0005:ex|});""", """Log.Error(ex, "\t1a");""")]
+    [InlineData("""Log.Error("\u00e9{Ex}a", {|AASL0005:ex|});""", """Log.Error(ex, "\u00e9a");""")]
+    [InlineData(""""Log.Error(@"""{Ex}"" x", {|AASL0005:ex|});"""", """"""Log.Error(ex, @""""" x");"""""")]
     [InlineData("Log.Error(\"\"\"a\"\"{Ex}\"b\"\"\", {|AASL0005:ex|});", null)]
     [InlineData("Log.Error($$\"\"\"a\"\"{Ex}\"b\"\"\", {|AASL0005:ex|});", null)]
     [InlineData("Log.Error(\"\"\"\n    \"\"{Ex}\"\n    \"\"\", {|AASL0005:ex|});", null)]
@@ -188,6 +216,39 @@ public sealed class UnsafeRewriteTests
             "AASL0009",
             typeof(RenameTemplatePropertyCodeFixProvider),
             editorConfig);
+
+    // The options argument is not a value for the hole.
+    [Fact]
+    public Task Define_options_do_not_name_a_property() => VerifyAsync(
+        "AASL0008",
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        """LoggerMessage.Define<int>(LogLevel.Information, 1, "{|AASL0008:{0}|}", new LogDefineOptions());""",
+        expected: null);
+
+    // A local with the same name does not count as a second use of the constant.
+    [Theory]
+    [InlineData("string M() { var Message = \"\"; return Message; }", true)]
+    [InlineData("string M() => Message;", false)]
+    public Task Shared_constants_are_not_rewritten(string otherMember, bool isExclusive)
+    {
+        string Source(string hole) =>
+            $$"""
+              using Microsoft.Extensions.Logging;
+              partial class Messages
+              {
+                  private const string Message = "{{hole}}";
+                  [LoggerMessage(1, LogLevel.Information, Message)]
+                  static partial void Write(ILogger logger, int orderId);
+                  {{otherMember}}
+              }
+              """;
+
+        return isExclusive
+            ? AnalyzerTestHost.VerifyFixAsync(Source("{|AASL0008:{0}|}"), Source("{OrderId}"), "AASL0008",
+                typeof(RenameTemplatePropertyCodeFixProvider))
+            : AnalyzerTestHost.VerifyNoFixAsync(Source("{|AASL0008:{0}|}"), "AASL0008",
+                typeof(RenameTemplatePropertyCodeFixProvider));
+    }
 
     [Fact]
     public Task LoggerMessage_positional_rename_must_match_a_parameter() =>
