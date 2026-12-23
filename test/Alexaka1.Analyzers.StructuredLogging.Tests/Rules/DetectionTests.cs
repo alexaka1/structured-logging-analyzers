@@ -145,6 +145,12 @@ public sealed class DetectionTests
                             public Serilog.ILogger ForContext(string propertyName, object value, bool destructure = false) => this;
                             void M(User user) => ForContext("User", user);
                         }
+                        class OtherAdapter : Serilog.ILogger
+                        {
+                            public void Write(Serilog.Events.LogEvent logEvent) { }
+                            public Serilog.ILogger ForContext(string propertyName, object value, int destructureObjects = 0) => this;
+                            void M(User user) => ForContext("User", user);
+                        }
                         """,
         requireSuccessfulCompilation: true);
 
