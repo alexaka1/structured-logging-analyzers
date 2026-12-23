@@ -437,6 +437,70 @@ public sealed class LoggerMessageAnalyzerTests
                                                              """);
     }
 
+    [Theory]
+    [InlineData("Processing {|AASL0009:{order}|}", "Order order")]
+    [InlineData("Processing {logger}", "ILogger<Order> logger")]
+    public Task Parameters_are_classified_by_type(string message, string parameter) => AnalyzerTestHost.VerifyAsync(
+        $$"""
+          using Microsoft.Extensions.Logging;
+          class Order { }
+          partial class C
+          {
+              ILogger _logger;
+              [LoggerMessage(1, LogLevel.Information, "{{message}}")]
+              partial void Processing({{parameter}});
+          }
+          """);
+
+    [Theory]
+    [InlineData("using Obs = System.ObsoleteAttribute; class C { [Obs(\"{orderId}.\")] void M(int orderId) { } }")]
+    [InlineData("class C { [LoggerMessage(\"{orderId}.\")] void M(int orderId) { } }")]
+    public Task Other_attributes_are_ignored(string source) => AnalyzerTestHost.VerifyAsync(source);
+
+    [Theory]
+    [InlineData("LoggerMessage(Level = LogLevel.Information)", "")]
+    [InlineData("LoggerMessage(Message = \"Processing {orderId})", ";")]
+    [InlineData("LoggerMessage(Message = \"C:\\q {orderId}\")", ";")]
+    [InlineData("LoggerMessage(Message = Unfinished)", ";")]
+    public Task Unfinished_messages_are_ignored(string attribute, string end) => AnalyzerTestHost.VerifyAsync(
+        $$"""
+          using Microsoft.Extensions.Logging;
+          partial class C
+          {
+              private const string Unfinished;
+              [{{attribute}}]
+              static partial void Processing(ILogger logger, int orderId){{end}}
+          }
+          """);
+
+    [Fact]
+    public Task Constant_from_another_assembly_is_checked()
+    {
+        var references = NuGetPackageResolver.GetReferences();
+        var library = CSharpCompilation.Create("Library",
+            [
+                CSharpSyntaxTree.ParseText(
+                    "public static class Lib { public const string Text = \"Processing {orderId}\"; }",
+                    cancellationToken: TestContext.Current.CancellationToken)
+            ],
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var image = new MemoryStream();
+        Assert.True(library.Emit(image, cancellationToken: TestContext.Current.CancellationToken).Success);
+        return AnalyzerTestHost.VerifyAsync(
+            /*lang=csharp*/ """
+                            using Microsoft.Extensions.Logging;
+                            partial class C
+                            {
+                                [LoggerMessage(Message = {|AASL0009:Lib.Text|})]
+                                static partial void Processing(ILogger logger, int orderId);
+                            }
+                            """,
+            references: references
+                .Add(MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.Logging.ILogger).Assembly.Location))
+                .Add(MetadataReference.CreateFromImage(image.ToArray())));
+    }
+
     // The generator already reports the first exception's hole as SYSLIB1013.
     [Fact]
     public Task Generic_exception_is_special()

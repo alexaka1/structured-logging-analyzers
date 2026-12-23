@@ -128,4 +128,18 @@ public sealed class DuplicatePropertyFixTests
             typeof(RenameTemplatePropertyCodeFixProvider),
             remainingCount: 0);
     }
+
+    [Fact]
+    public Task AASL0006_renames_when_the_values_are_unknown()
+    {
+        const string source = """
+                              class C { void M(object[] args) => Serilog.Log.Information("{Id} 0", args); }
+                              """;
+        return AnalyzerTestHost.VerifyFixAsync(
+            source.Replace("0", "{|AASL0006:{Id}|}", StringComparison.Ordinal),
+            source.Replace("0", "{Id2}", StringComparison.Ordinal),
+            "AASL0006",
+            typeof(RenameTemplatePropertyCodeFixProvider),
+            remainingCount: 0);
+    }
 }

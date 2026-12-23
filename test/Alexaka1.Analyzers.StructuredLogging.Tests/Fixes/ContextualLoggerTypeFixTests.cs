@@ -238,6 +238,20 @@ public sealed class ContextualLoggerTypeFixTests
             typeof(ReplaceContextualLoggerTypeCodeFixProvider));
     }
 
+    [Theory]
+    [InlineData("static void Use(object o) { } void M() => Use({0});", "Log.ForContext<Other>()",
+        "Log.ForContext<A>()")]
+    [InlineData("string[] _names = []; public A({0} log) { }", "ILogger<Other>", "ILogger<A>")]
+    public Task Category_is_fixed_next_to_unrelated_code(string members, string wrong, string right)
+    {
+        var source = $"using Microsoft.Extensions.Logging; using Serilog; class Other {{ }} class A {{ {members} }}";
+        return AnalyzerTestHost.VerifyFixAsync(
+            source.Replace("{0}", "{|AASL0004:" + wrong + "|}", StringComparison.Ordinal),
+            source.Replace("{0}", right, StringComparison.Ordinal),
+            "AASL0004",
+            typeof(ReplaceContextualLoggerTypeCodeFixProvider));
+    }
+
     [Fact]
     public Task Statically_imported_ForContext_is_fixed()
     {

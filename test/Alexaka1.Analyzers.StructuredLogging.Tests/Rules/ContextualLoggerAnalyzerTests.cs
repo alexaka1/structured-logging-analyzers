@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -318,6 +320,7 @@ public sealed class ContextualLoggerAnalyzerTests
                 (
                     "/0/GlobalUsings.cs",
                     """
+                    global using System;
                     global using OtherLogger = Microsoft.Extensions.Logging.ILogger<Other>;
                     public class Other { }
                     """
@@ -325,4 +328,71 @@ public sealed class ContextualLoggerAnalyzerTests
             ],
             requireSuccessfulCompilation: true);
     }
+
+    [Fact]
+    public Task Unfinished_ForContext_type_argument_is_ignored() =>
+        AnalyzerTestHost.VerifyAsync("class C { void M() => Serilog.Log.ForContext<>(); }");
+
+    // KnownSymbols finds no single Serilog type here, so types are recognized by name.
+    [Fact]
+    public Task Lookalike_ForContext_is_ignored_without_Serilog() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        namespace MyApp
+                        {
+                            interface ILogger { ILogger ForContext<T>(); }
+                            interface IAppLogger { IAppLogger ForContext<T>(); }
+                            static class Log { public static ILogger ForContext<T>() => null; }
+                            class Other { }
+                            class C
+                            {
+                                void M(ILogger logger, IAppLogger app)
+                                {
+                                    logger.ForContext<Other>();
+                                    app.ForContext<Other>();
+                                    Log.ForContext<Other>();
+                                }
+                            }
+                        }
+                        """,
+        references: MicrosoftLoggingReferences(),
+        requireSuccessfulCompilation: true);
+
+    [Fact]
+    public Task ForContext_is_recognized_when_two_assemblies_define_Serilog()
+    {
+        const string stub = """
+                            namespace Serilog
+                            {
+                                public interface ILogger { ILogger ForContext<T>(); }
+                                public class Logger : ILogger { public ILogger ForContext<T>() => this; }
+                                public static class Log { public static ILogger ForContext<T>() => null; }
+                            }
+                            """;
+        var references = MicrosoftLoggingReferences();
+        var first = CSharpCompilation.Create("First",
+            [CSharpSyntaxTree.ParseText(stub, cancellationToken: TestContext.Current.CancellationToken)], references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        return AnalyzerTestHost.VerifyAsync(
+            /*lang=csharp*/ """
+                            extern alias First;
+                            using First::Serilog;
+                            class Other { }
+                            class C
+                            {
+                                void M(ILogger logger, Logger concrete)
+                                {
+                                    {|AASL0004:logger.ForContext<Other>()|};
+                                    {|AASL0004:concrete.ForContext<Other>()|};
+                                    {|AASL0004:Log.ForContext<Other>()|};
+                                }
+                            }
+                            """,
+            references: references.Add(first.ToMetadataReference(aliases: ["First"]))
+                .Add(first.WithAssemblyName("Second").ToMetadataReference(aliases: ["Second"])),
+            requireSuccessfulCompilation: true);
+    }
+
+    private static ImmutableArray<MetadataReference> MicrosoftLoggingReferences() =>
+        NuGetPackageResolver.GetReferences().Add(
+            MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.Logging.ILogger).Assembly.Location));
 }
