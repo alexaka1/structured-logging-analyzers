@@ -136,6 +136,7 @@ public sealed class UnsafeRewriteTests
     [InlineData("""Tagged({|AASL0007:$"x {name}"|});""", null)]
     [InlineData("""mel.LogInformation({|AASL0007:$"{id < count} {Width > (count + 1)}"|});""", null)]
     [InlineData("""First({|AASL0007:$"x {name}"|}, id);""", """First("x {Name}", name, id);""")]
+    [InlineData("""mel.LogInformation({|AASL0007:$"{id, 5}"|});""", """mel.LogInformation("{Id,5}", id);""")]
     public Task Convert_interpolation(string statement, string? expected) =>
         VerifyAsync("AASL0007", typeof(ConvertInterpolatedTemplateCodeFixProvider), statement, expected);
 
@@ -277,6 +278,18 @@ public sealed class UnsafeRewriteTests
     [InlineData("""var text = Returns("Failed {Ex}", {|AASL0005:ex|});""", null)]
     [InlineData("""Tagged("Failed {Ex}", "db", {|AASL0005:ex|});""", """Tagged(ex, "Failed", "db");""")]
     [InlineData("""Tagged("{Ex} {Id}", "db", {|AASL0005:ex|}, id);""", """Tagged(ex, "{Id}", "db", id);""")]
+    [InlineData("mel.LogError(\"Failed {Op} {Ex}\", id,\n    // why\n    {|AASL0005:ex|});",
+        "mel.LogError(    // why\n    ex, \"Failed {Op}\", id);")]
+    [InlineData("""const string Message = "Failed {Ex}"; Log.Error(Message, {|AASL0005:ex|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", Next() + 1, {|AASL0005:Make()|});""", null)]
+    [InlineData(
+        """Exception? last = null; int Retry() { last = ex; return 1; } Log.Error("{A} {Ex}", Retry().ToString(), {|AASL0005:last|});""",
+        null)]
+    [InlineData("Log.Error(\"\"\"{Ex} failed\"\"\", {|AASL0005:ex|});", "Log.Error(ex, \"\"\"failed\"\"\");")]
+    [InlineData("Log.Error(\"\"\"Failed \"{Ex}\" now\"\"\", {|AASL0005:ex|});",
+        "Log.Error(ex, \"\"\"Failed \"\" now\"\"\");")]
+    [InlineData("Log.Error(\"\"\"{Ex}\"x\" failed\"\"\", {|AASL0005:ex|});", null)]
+    [InlineData("""mel.LogError("Failed {Elapsed (ms)}", {|AASL0005:ex|});""", null)]
     public Task Move_exception(string statement, string? expected) =>
         VerifyAsync("AASL0005", typeof(MoveExceptionArgumentCodeFixProvider), statement, expected);
 
@@ -371,6 +384,8 @@ public sealed class UnsafeRewriteTests
     [InlineData("{|AASL0003:LogContext.PushProperty(\n    \"Order\",\n    new Random()\n)|};",
         "LogContext.PushProperty(\n    \"Order\",\n    new Random(), destructureObjects: true\n);")]
     [InlineData("""{|AASL0003:LogContext.PushProperty("Order", new Random(|};""", null)]
+    [InlineData("""Console.WriteLine({|AASL0003:LogContext.PushProperty("Order", new Random())|});""",
+        """Console.WriteLine(LogContext.PushProperty("Order", new Random(), destructureObjects: true));""")]
     public Task Destructure_context_property(string statement, string? expected) =>
         VerifyAsync("AASL0003", typeof(AddContextDestructuringCodeFixProvider), statement, expected);
 
@@ -497,6 +512,13 @@ public sealed class UnsafeRewriteTests
             : AnalyzerTestHost.VerifyNoFixAsync(Source("{|AASL0008:{0}|}"), "AASL0008",
                 typeof(RenameTemplatePropertyCodeFixProvider));
     }
+
+    [Fact]
+    public Task Constant_used_in_another_file_is_not_rewritten() => AnalyzerTestHost.VerifyNoFixAsync(
+        LoggerMessage("Message", "int orderId", "\"{|AASL0009:{orderId}|}\""),
+        "AASL0009",
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        additionalSources: [("/0/Other.cs", "partial class Messages { string M() => Message; }")]);
 
     [Fact]
     public Task LoggerMessage_positional_rename_must_match_a_parameter() =>

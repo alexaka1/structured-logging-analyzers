@@ -21,6 +21,8 @@ public sealed class PropertyNamingTests
     [InlineData("UserIDs", "UserIds")]
     [InlineData("ClassAIsValid", "ClassAIsValid")]
     [InlineData("_2fa", "_2fa")]
+    [InlineData("Größe", "Größe")]
+    [InlineData("größe", "Größe")]
     public void PascalCase(string input, string expected)
     {
         Assert.Equal(expected, PropertyNaming.Suggest(input, PropertyNamingStyle.PascalCase));
@@ -44,6 +46,7 @@ public sealed class PropertyNamingTests
     [InlineData("Utf8Bytes", "utf8_bytes")]
     [InlineData("User2Id", "user2_id")]
     [InlineData("Http2Client", "http2_client")]
+    [InlineData("Count", "count")]
     public void SnakeCase(string input, string expected)
     {
         Assert.Equal(expected, PropertyNaming.Suggest(input, PropertyNamingStyle.SnakeCase));
@@ -57,6 +60,7 @@ public sealed class PropertyNamingTests
     [InlineData("User2Id", "user2.id")]
     [InlineData("Http_2xx", "Http_2xx")]
     [InlineData("Http2Client", "http2.client")]
+    [InlineData("Count", "count")]
     public void Elastic(string input, string expected)
     {
         Assert.Equal(expected, PropertyNaming.Suggest(input, PropertyNamingStyle.ElasticNaming));
@@ -85,6 +89,7 @@ public sealed class PropertyNamingTests
     [InlineData("Utf8Bytes", "utf8_bytes")]
     [InlineData("User2Id", "user2_id")]
     [InlineData("Http2Client", "http2_client")]
+    [InlineData("Count", "count")]
     public void SemanticConventions(string input, string expected)
     {
         Assert.Equal(expected, PropertyNaming.Suggest(input, PropertyNamingStyle.SemanticConventions));

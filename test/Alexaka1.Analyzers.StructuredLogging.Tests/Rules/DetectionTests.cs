@@ -21,6 +21,13 @@ public sealed class DetectionTests
                   public IEnumerator<Node> GetEnumerator() => throw null!;
                   IEnumerator IEnumerable.GetEnumerator() => throw null!;
               }
+              class Tree : Dictionary<string, Tree> { }
+              class Graph : Dictionary<Graph, int> { }
+              class Groups : IEnumerable<Groups[]>
+              {
+                  public IEnumerator<Groups[]> GetEnumerator() => throw null!;
+                  IEnumerator IEnumerable.GetEnumerator() => throw null!;
+              }
               class C
               {
                   void M(ILogger<C> mel, NLog.Logger nlog, NLog.ILogger inlog, Exception ex, User user, int id, string text)
@@ -67,6 +74,17 @@ public sealed class DetectionTests
     public Task Exception_in_explicit_params_array_is_reported(string statement) => VerifyStatementAsync(statement);
 
     [Theory]
+    [InlineData("""mel.BeginScope("Handling {Error}", ex);""")]
+    [InlineData("""NLog.ILoggerExtensions.ForErrorEvent(nlog).Message("{Error}", ex).Log();""")]
+    public Task Exception_is_not_reported_without_an_exception_overload(string statement) =>
+        VerifyStatementAsync(statement);
+
+    [Theory]
+    [InlineData("""Log.Information("{Errors}", new[] { ex });""")]
+    [InlineData("""mel.LogError("{Id} {Errors}", id, new[] { ex });""")]
+    public Task Array_of_exceptions_is_an_ordinary_value(string statement) => VerifyStatementAsync(statement);
+
+    [Theory]
     [InlineData("""Log.Information("{|AASL0001:{A}|}", (new { Id = 1 }));""")]
     [InlineData("""Log.Information("{|AASL0001:{A}|}", new { Id = 1 }!);""")]
     [InlineData("""var value = new { Id = 1 }; Log.Information("{|AASL0001:{A}|}", value);""")]
@@ -85,6 +103,11 @@ public sealed class DetectionTests
     [InlineData("""Log.Information("{A} {|AASL0002:{B}|}", new[] { (object)id, user });""")]
     [InlineData("""Log.Information("{A} {B}", [user, .. new object[] { id }]);""")]
     [InlineData("""Log.Information("{A}", new Node());""")]
+    [InlineData("""Log.Information("{A}", new Tree());""")]
+    [InlineData("""Log.Information("{A}", new Graph());""")]
+    [InlineData("""Log.Information("{A}", new Groups());""")]
+    [InlineData("""Log.Information("{|AASL0002:{A}|}", (IEnumerable<User>)null!);""")]
+    [InlineData("""Log.Information("{A}", (IEnumerable<int>)null!);""")]
     [InlineData("""Log.Information("{A}", typeof(User).GetMethod("ToString"));""")]
     public Task Collections_are_classified_by_their_innermost_values(string statement) =>
         VerifyStatementAsync(statement);
@@ -97,6 +120,28 @@ public sealed class DetectionTests
     [Fact]
     public Task Serilog_text_holes_do_not_hide_positional_ones() => VerifyStatementAsync(
         """Log.Information("{|AASL0009:{Not A Hole}|} {|AASL0008:{0}|}", id);""");
+
+    [Theory]
+    [InlineData("""Log.Information("{|AASL0002:{A}|} {B}", user);""")]
+    [InlineData("""Log.Information("{|AASL0009:{Not A Hole}|}", user);""")]
+    public Task Holes_can_outnumber_the_values(string statement) => VerifyStatementAsync(statement);
+
+    [Theory]
+    [InlineData("""Write("{|AASL0001:{A}|} {B}", new { Id = 1 });""")]
+    [InlineData("""Write("{|AASL0002:{A}|}", user, invalid: 1);""")]
+    [InlineData("""Serilog.Log.Information("{|AASL0009:{a}|}", user, invalid: 1);""")]
+    [InlineData("""mel.LogError(missing, "{|AASL0009:{user_id}|}", 1);""")]
+    public Task Values_are_matched_in_wrappers_and_unfinished_calls(string statement) => AnalyzerTestHost.VerifyAsync(
+        $$"""
+          using Microsoft.Extensions.Logging;
+          class User { }
+          class C
+          {
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Write(string template, params object[] args) { }
+              void M(ILogger<C> mel, User user) { {{statement}} }
+          }
+          """);
 
     [Theory]
     [InlineData("snake_case")]
@@ -132,6 +177,7 @@ public sealed class DetectionTests
     [InlineData("""Log.Information($@"\t ""quoted"" {|AASL0009:{{userId}}|}", 1);""")]
     [InlineData("""Log.Information("a " + $"\t{|AASL0009:{{userId}}|}" + @"\t{|AASL0009:{userName}|}", 1, 2);""")]
     [InlineData("Log.Information(\"\"\"  \n   {|AASL0009:{userId}|}\n   \"\"\", 1);")]
+    [InlineData("Log.Information(\"\"\"\n   {|AASL0009:{userId}|}\n\n   \"\"\", 1);")]
     public Task Holes_are_located_inside_unusual_literals(string statement) => VerifyStatementAsync(statement);
 
     [Theory]
@@ -154,7 +200,16 @@ public sealed class DetectionTests
                             void M(int id) { Info($"User {id}."); Warn("{userId}.", id); }
                         }
                         class LogContext { public static void PushProperty(string name, object value) { } void M() => PushProperty("user_id", 1); }
-                        class Uses { void M() => Serilog.Log.Information("Ready"); }
+                        class Uses
+                        {
+                            void M(Uses value)
+                            {
+                                Serilog.Log.Information("Ready");
+                                NLog.ScopeContext.PushProperty("user_id", value);
+                                MyApp.Context.LogContext.PushProperty("user_id", value);
+                            }
+                        }
+                        namespace MyApp.Context { static class LogContext { public static void PushProperty(string name, object value) { } } }
                         """);
 
     [Fact]
