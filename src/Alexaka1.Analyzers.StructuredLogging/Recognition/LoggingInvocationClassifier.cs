@@ -222,6 +222,7 @@ internal sealed class LoggingInvocationClassifier
 
         // NLog does not annotate the overloads without values, nor some with a single value, mostly in NLog 4.
         // In the obsolete `Info(string message, Exception exception)` the exception is already in place.
+        // NLog before 4.5 has no such attribute and formats values with string.Format, which fails on named holes.
         if (IsNLogType(method.ContainingType) &&
             method.ContainingType.Name is "Logger" or "ILogger" or "ILoggerBase" or "ILoggerExtensions"
                 or "LogEventBuilder" &&
@@ -232,7 +233,11 @@ internal sealed class LoggingInvocationClassifier
             {
                 if (parameter is { Name: "message", Type.SpecialType: SpecialType.System_String })
                 {
-                    return "message";
+                    return parameter.Ordinal == method.Parameters.Length - 1 ||
+                           method.ContainingAssembly.GetTypeByMetadataName(
+                               "NLog." + MessageTemplateFormatMethodAttribute) is not null
+                        ? "message"
+                        : null;
                 }
             }
         }

@@ -186,6 +186,15 @@ public sealed class UnsafeRewriteTests
     [InlineData("""Log.Error("{A} {Ex}", Limit, {|AASL0005:Take()|});""", """Log.Error(Take(), "{A}", Limit);""")]
     [InlineData("""int Size() => ex.Message.Length; Log.Error("{A} {Ex}", Size(), {|AASL0005:ex|});""",
         """int Size() => ex.Message.Length; Log.Error(ex, "{A}", Size());""")]
+    [InlineData(
+        """Func<int> size = () => 1; Action<Exception> report = e => Log.Error("{A} {Ex}", size(), {|AASL0005:e|});""",
+        """Func<int> size = () => 1; Action<Exception> report = e => Log.Error(e, "{A}", size());""")]
+    [InlineData(
+        """void Run() { int Size() => 1; try { } catch (Exception e) { Log.Error("{A} {Ex}", Size(), {|AASL0005:e.InnerException|}); } }""",
+        """void Run() { int Size() => 1; try { } catch (Exception e) { Log.Error(e.InnerException, "{A}", Size()); } }""")]
+    [InlineData(
+        """Action run = () => { var e = ex; int Retry() { e = new Exception(); return 1; } Log.Error("{A} {Ex}", Retry(), {|AASL0005:e|}); };""",
+        null)]
     [InlineData("""Func<int> size = () => 1; Log.Error("{A} {Ex}", size(), {|AASL0005:ex.InnerException|});""",
         """Func<int> size = () => 1; Log.Error(ex.InnerException, "{A}", size());""")]
     [InlineData("""mel.LogError("{A} {Ex} {Name}", id, {|AASL0005:ex|} name);""", null)]

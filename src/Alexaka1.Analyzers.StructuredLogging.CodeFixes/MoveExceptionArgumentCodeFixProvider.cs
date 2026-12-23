@@ -862,10 +862,12 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 LocalFunctionStatementSyntax { ExpressionBody.Expression: { } body } => model.AnalyzeDataFlow(body),
                 _ => null
             };
+            // The function around the logging call declares some of the locals itself.
             if (flow is not null &&
                 (!flow.Succeeded ||
-                 flow.WrittenInside.Any(locals.Contains) ||
-                 (readsMember && flow.ReadInside.Any(locals.Contains))))
+                 locals.Except(flow.VariablesDeclared, SymbolEqualityComparer.Default).Any(local =>
+                     flow.WrittenInside.Contains(local!, SymbolEqualityComparer.Default) ||
+                     (readsMember && flow.ReadInside.Contains(local!, SymbolEqualityComparer.Default)))))
             {
                 return true;
             }

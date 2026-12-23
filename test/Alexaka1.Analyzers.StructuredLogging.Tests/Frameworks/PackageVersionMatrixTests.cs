@@ -142,6 +142,32 @@ public sealed class PackageVersionMatrixTests
             version);
     }
 
+    // NLog before 4.5 formats with string.Format, which fails on named holes.
+    [Fact]
+    public Task NLog_without_message_templates_keeps_positional_holes() =>
+        AnalyzerTestHost.VerifyAsync(
+            """
+            namespace NLog
+            {
+                public class Logger
+                {
+                    public void Info(string message) { }
+                    public void Info(string message, string argument) { }
+                }
+            }
+            class C
+            {
+                void M(NLog.Logger logger, string name)
+                {
+                    logger.Info("Order {0} saved", name);
+                    logger.Info({|AASL0007:$"Order {name} saved"|});
+                }
+            }
+            """,
+            references: NuGetPackageResolver.GetReferences(
+                (PackageVersionMatrix.SerilogId, PackageVersionMatrix.Serilog3)),
+            requireSuccessfulCompilation: true);
+
     [Theory]
     [MemberData(nameof(NLogVersions))]
     public Task NLog_interface_overload_without_template_attribute_is_recognized(string version) =>

@@ -113,9 +113,11 @@ NLog does not annotate the overloads without values with
 `string message` parameter are therefore recognized by name on `Logger`,
 `ILogger`, `ILoggerBase`, `ILoggerExtensions`, and `LogEventBuilder`, so
 `logger.Info($"User {id}")` reports AASL0007. The obsolete
-`(string message, Exception exception)` overloads are not. NLog prints the holes
-of a message without values verbatim, so the rules about holes do not apply to
-it. An attribute on a virtual method also applies to its overrides.
+`(string message, Exception exception)` overloads are not, and neither are
+overloads with values in NLog before 4.5, which has no message templates. NLog
+prints the holes of a message without values verbatim, so the rules about holes
+do not apply to it. An attribute on a virtual method also applies to its
+overrides.
 
 In a method that ends with a `params` parameter, parameters between the template
 and `params` are template values only when their type is `object` or a type
