@@ -1,4 +1,4 @@
-using Microsoft.CodeAnalysis;
+using System.Globalization;
 
 using Xunit;
 
@@ -15,8 +15,8 @@ public sealed class DescriptorTests
     {
         var descriptor = new StructuredLoggingAnalyzer().SupportedDiagnostics.Single(d => d.Id == id);
 
-        Assert.NotEmpty(descriptor.Title.ToString());
-        Assert.NotEmpty(descriptor.MessageFormat.ToString());
+        Assert.NotEmpty(descriptor.Title.ToString(CultureInfo.InvariantCulture));
+        Assert.NotEmpty(descriptor.MessageFormat.ToString(CultureInfo.InvariantCulture));
         Assert.EndsWith($"/docs/rules/{id}.md", descriptor.HelpLinkUri, StringComparison.Ordinal);
     }
 }
