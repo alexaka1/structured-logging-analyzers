@@ -266,6 +266,8 @@ public sealed class DetectionTests
     [InlineData("private void Write(Exception error, string template, params object[] args) { }", false)]
     [InlineData("public static void Write(Exception error, string template, params object[] args) { }", false)]
     [InlineData("public void Write(ArgumentException error, string template, params object[] args) { }", false)]
+    [InlineData(
+        "public void Write<T>(T error, string template, params object[] args) where T : ArgumentException { }", false)]
     public Task Exception_overload_must_be_callable(string inherited, bool reported) => AnalyzerTestHost.VerifyAsync(
         $$"""
           using System;
@@ -284,6 +286,29 @@ public sealed class DetectionTests
           class C { void M(SubLog log, Exception ex) => log.Write("{E}", {{(reported ? "{|AASL0005:ex|}" : "ex")}}); }
           """,
         requireSuccessfulCompilation: true);
+
+    [Fact]
+    public Task Explicit_type_arguments_do_not_hide_the_exception_overload() =>
+        VerifyStatementAsync("""nlog.Error<Exception>("{A}", {|AASL0005:ex|});""");
+
+    [Theory]
+    [InlineData("static", "ex")]
+    [InlineData("", "{|AASL0005:ex|}")]
+    public Task Unqualified_call_needs_a_callable_exception_overload(string modifier, string argument) =>
+        AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using System;
+              using Serilog.Core;
+              class C
+              {
+                  [MessageTemplateFormatMethod("template")]
+                  static void Write(string template, params object[] args) { }
+                  [MessageTemplateFormatMethod("template")]
+                  void Write(Exception error, string template, params object[] args) { }
+                  {{modifier}} void M(Exception ex) => Write("{E}", {{argument}});
+              }
+              """,
+            requireSuccessfulCompilation: true);
 
     [Fact]
     public Task Exception_parameter_of_a_wrapper_is_not_a_template_value() => AnalyzerTestHost.VerifyAsync(

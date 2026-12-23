@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Alexaka1.Analyzers.StructuredLogging.CodeFixes;
 
@@ -29,26 +30,29 @@ internal readonly struct RewrittenInvocation
         InvocationExpressionSyntax rewritten,
         CancellationToken cancellationToken)
     {
-        var annotation = new SyntaxAnnotation();
+        // Parses the text again: `a < b, c > (d)` becomes a call to the generic method `a<b, c>`.
         var tree = original.SyntaxTree;
-        var updatedTree = tree.WithRootAndOptions(
-            tree.GetRoot(cancellationToken).ReplaceNode(original, rewritten.WithAdditionalAnnotations(annotation)),
-            tree.Options);
+        var text = tree.GetText(cancellationToken).WithChanges(
+            new TextChange(original.FullSpan, rewritten.ToFullString()));
+        var updatedTree = tree.WithChangedText(text);
         var updatedModel = model.Compilation.ReplaceSyntaxTree(tree, updatedTree).GetSemanticModel(updatedTree);
-        foreach (var node in updatedTree.GetRoot(cancellationToken).GetAnnotatedNodes(annotation))
-        {
-            if (node is InvocationExpressionSyntax syntax &&
-                updatedModel.GetSymbolInfo(syntax, cancellationToken).Symbol is IMethodSymbol method &&
-                (original.Parent is ExpressionStatementSyntax ||
-                 updatedModel.GetTypeInfo(syntax, cancellationToken).Type?.ToDisplayString() ==
-                 model.GetTypeInfo(original, cancellationToken).Type?.ToDisplayString()))
-            {
-                return new RewrittenInvocation(updatedModel, syntax, method);
-            }
-        }
-
-        return null;
+        var syntax = updatedTree.GetRoot(cancellationToken).FindToken(original.SpanStart).Parent?
+            .AncestorsAndSelf().OfType<InvocationExpressionSyntax>()
+            .FirstOrDefault(node => node.SpanStart == original.SpanStart &&
+                                    SyntaxFactory.AreEquivalent(node, rewritten));
+        return syntax is not null &&
+               updatedModel.GetSymbolInfo(syntax, cancellationToken).Symbol is IMethodSymbol method &&
+               CountErrors(updatedModel, syntax, cancellationToken) <= CountErrors(model, original, cancellationToken)
+            ? new RewrittenInvocation(updatedModel, syntax, method)
+            : null;
     }
+
+    private static int CountErrors(
+        SemanticModel model,
+        InvocationExpressionSyntax invocation,
+        CancellationToken cancellationToken) =>
+        model.GetDiagnostics(invocation.FirstAncestorOrSelf<MemberDeclarationSyntax>()?.Span, cancellationToken)
+            .Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
     /// <summary>
     /// True when the last value became the whole params array instead of its only element,

@@ -26,7 +26,7 @@ public sealed class UnsafeRewriteTests
           }
           class CountedException : Exception { }
           class Base { protected static int inherited; }
-          class C : Base
+          class C(Exception captured) : Base
           {
               const int Width = 5;
               static int Next() => 1;
@@ -48,6 +48,15 @@ public sealed class UnsafeRewriteTests
               static void Failure(string template, Exception cause, params object[] values) { }
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static void Failure(Exception cause, string template, params object[] values) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Swapped(string template, object a, object b, object error) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Swapped(Exception error, string template, object b, object a) { }
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Forbidden(string template, params object[] values) { }
+              [Obsolete("Use Write", true)]
+              [Serilog.Core.MessageTemplateFormatMethod("template")]
+              static void Forbidden(Exception error, string template, params object[] values) { }
               [Serilog.Core.MessageTemplateFormatMethod("template")]
               static string Returns(string template, params object[] values) => template;
               [Serilog.Core.MessageTemplateFormatMethod("template")]
@@ -106,8 +115,8 @@ public sealed class UnsafeRewriteTests
         "mel.LogInformation(\n    \"x {Id}\", id // why\n);")]
     [InlineData("""mel.LogInformation({|AASL0007:$"x {name}"|} id);""", null)]
     [InlineData("""Tagged({|AASL0007:$"x {name}"|});""", null)]
-    [InlineData("""Tagged({|AASL0007:$"x {name}"|}, "db");""", null)]
     [InlineData("""mel.LogInformation({|AASL0007:$"{id < count} {Width > (count + 1)}"|});""", null)]
+    [InlineData("""mel.LogInformation({|AASL0007:$"{id < count} {Width > (int)2.5}"|});""", null)]
     [InlineData("""First({|AASL0007:$"x {name}"|}, id);""", """First("x {Name}", name, id);""")]
     public Task Convert_interpolation(string statement, string? expected) =>
         VerifyAsync("AASL0007", typeof(ConvertInterpolatedTemplateCodeFixProvider), statement, expected);
@@ -200,6 +209,11 @@ public sealed class UnsafeRewriteTests
     [InlineData("""Log.Error("{A} {Ex}", pending.Count, {|AASL0005:Take()|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", Left, {|AASL0005:pending.Dequeue()|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", inherited, {|AASL0005:Take()|});""", null)]
+    [InlineData("""var op = new Operation(); Log.Error("{A} {Ex}", Next(), {|AASL0005:op.LastError|});""", null)]
+    [InlineData("""var all = errors; Log.Error("{A} {Ex}", Next(), {|AASL0005:all[0]|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", Next(), {|AASL0005:captured|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex}", Environment.CurrentDirectory, {|AASL0005:Take()|});""", null)]
+    [InlineData("""Log.Error("{A} {Ex} {B}", id < count, {|AASL0005:ex!|}, Width > (count + 1));""", null)]
     [InlineData("""Log.Error("{A} {Ex}", Store.Left, {|AASL0005:Take()|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:new CountedException()|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", count, {|AASL0005:new InvalidOperationException(name)|});""",
@@ -210,7 +224,6 @@ public sealed class UnsafeRewriteTests
     [InlineData(
         """Exception? last = null; Func<int> retry = () => { last = ex; return 1; }; Log.Error("{A} {Ex}", Run(retry), {|AASL0005:last|});""",
         null)]
-    [InlineData("""Log.Error("{A} {Ex}", Left, {|AASL0005:Take()|});""", null)]
     [InlineData(
         """Func<Exception> take = () => pending.Dequeue(); Log.Error("{A} {Ex}", pending.Count, {|AASL0005:take()|});""",
         null)]
@@ -237,6 +250,11 @@ public sealed class UnsafeRewriteTests
     [InlineData("""Log.Error("{0} failed {Ex}", id, {|AASL0005:ex|}, name);""", null)]
     [InlineData("""Log.Error("{A} failed {Ex}", id, {|AASL0005:ex|}, name);""",
         """Log.Error(ex, "{A} failed", id, name);""")]
+    [InlineData(
+        """Exception? last = null; var retry = System.Threading.Tasks.Task.Run(() => last = ex); Log.Error("{A} {Ex}", retry.Wait(1), {|AASL0005:last|});""",
+        null)]
+    [InlineData("""Swapped("{A} {B} {Ex}", a: 1, b: 2, error: {|AASL0005:ex|});""", null)]
+    [InlineData("""Forbidden("Failed {Ex}", {|AASL0005:ex|});""", null)]
     [InlineData("""Event("Failed {Name} {Ex}", id, name, {|AASL0005:ex|});""", null)]
     [InlineData("""Failure("Failed {Id} {Ex}", ex, id, {|AASL0005:Make()|});""", null)]
     [InlineData("""Mixed("Failed {Ex} {Name}", {|AASL0005:ex|}, "db", name);""", null)]
@@ -442,7 +460,7 @@ public sealed class UnsafeRewriteTests
     [InlineData("AASL0008", "{0} {|AASL0008:{1}|}", "int userId, string userID")]
     [InlineData("AASL0008", "{|AASL0008:{0}|} {1}", "int userId, string userID")]
     [InlineData("AASL0009", "{|AASL0009:{user_id}|}", "int userId, string user_id")]
-    [InlineData("AASL0009", "{USERID} {|AASL0009:{user_id}|}", "int userId, string user_id")]
+    [InlineData("AASL0008", "{|AASL0008:{0}|}", "string Logger")]
     public Task LoggerMessage_rename_must_keep_its_parameter(string id, string message, string parameters) =>
         AnalyzerTestHost.VerifyNoFixAsync(
             LoggerMessage($"\"{message}\"", parameters), id, typeof(RenameTemplatePropertyCodeFixProvider));

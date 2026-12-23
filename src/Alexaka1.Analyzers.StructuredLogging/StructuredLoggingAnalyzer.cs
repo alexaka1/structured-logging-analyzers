@@ -621,7 +621,6 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         context.SemanticModel.GetTypeInfo(expression, context.CancellationToken).Type is { } type &&
         LoggerMessageParameterMapper.IsException(type, known);
 
-    // The method group holds the overloads this call could use, including inherited ones.
     private static bool HasExceptionOverload(
         SyntaxNodeAnalysisContext context,
         IMethodSymbol method,
@@ -629,11 +628,15 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         KnownSymbols known,
         string templateParameterName)
     {
-        var invocation = (InvocationExpressionSyntax)context.Node;
-        foreach (var member in context.SemanticModel.GetMemberGroup(invocation.Expression, context.CancellationToken))
+        var model = context.SemanticModel;
+        var isStatic = (method.ReducedFrom ?? method).IsStatic;
+        // `Write(...)` in an instance method can call static and instance overloads.
+        var allowsBoth = ((InvocationExpressionSyntax)context.Node).Expression is SimpleNameSyntax &&
+                         context.ContainingSymbol is { IsStatic: false };
+        foreach (var member in model.LookupSymbols(context.Node.SpanStart, method.ContainingType, method.Name))
         {
             if (member is not IMethodSymbol candidate ||
-                (candidate.IsStatic != method.IsStatic && invocation.Expression is not SimpleNameSyntax) ||
+                (candidate.IsStatic != isStatic && !allowsBoth) ||
                 candidate.Parameters.FirstOrDefault(p => p.Name == templateParameterName) is not { } template)
             {
                 continue;
@@ -643,8 +646,9 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             {
                 if (parameter.Ordinal < template.Ordinal &&
                     LoggerMessageParameterMapper.IsException(parameter.Type, known) &&
-                    (parameter.Type is ITypeParameterSymbol ||
-                     context.SemanticModel.ClassifyConversion(exception, parameter.Type).IsImplicit))
+                    (parameter.Type is ITypeParameterSymbol typeParameter
+                        ? typeParameter.ConstraintTypes.All(Accepts)
+                        : Accepts(parameter.Type)))
                 {
                     return true;
                 }
@@ -652,6 +656,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         }
 
         return false;
+
+        bool Accepts(ITypeSymbol type) => model.ClassifyConversion(exception, type).IsImplicit;
     }
 
     private static void AnalyzeStringScope(SyntaxNodeAnalysisContext context, InvocationExpressionSyntax invocation)

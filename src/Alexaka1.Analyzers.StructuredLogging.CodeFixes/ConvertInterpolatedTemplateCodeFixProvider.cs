@@ -162,14 +162,13 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
             return false;
         }
 
+        var values = valueExpressions.ConvertAll(SyntaxFactory.Argument);
+        values[values.Count - 1] = values[values.Count - 1].WithTrailingTrivia(argument.GetTrailingTrivia());
         var updatedInvocation = invocation.WithArgumentList(invocation.ArgumentList.WithArguments(
             arguments
                 .Replace(argument, newTemplateArgument)
-                .InsertRange(templateIndex + 1, valueExpressions.Select(SyntaxFactory.Argument))));
-        // `a < b, c > (d)` is a call to the generic method `a<b, c>` once it is parsed as arguments.
-        var reparsed = SyntaxFactory.ParseArgumentList(updatedInvocation.ArgumentList.ToString());
-        if (reparsed.Arguments.Count != updatedInvocation.ArgumentList.Arguments.Count ||
-            RewrittenInvocation.Bind(model, invocation, updatedInvocation, cancellationToken) is not { } bound ||
+                .InsertRange(templateIndex + 1, values)));
+        if (RewrittenInvocation.Bind(model, invocation, updatedInvocation, cancellationToken) is not { } bound ||
             // NLog's obsolete `Error(string message, Exception exception)` leaves the hole empty.
             IsException(bound.Method.OriginalDefinition.Parameters.Last().Type) ||
             bound.ReplacesParamsArray(cancellationToken))

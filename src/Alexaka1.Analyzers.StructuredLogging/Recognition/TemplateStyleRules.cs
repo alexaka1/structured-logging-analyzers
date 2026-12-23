@@ -126,7 +126,8 @@ internal static class TemplateStyleRules
             var suggested = PropertyNaming.Suggest(templateParameters[i].Name, style);
             // The generator ignores case, so `{UserId}` cannot choose between `userId` and `userID`.
             if (LoggerMessageParameterMapper.NamesMatch(suggested, templateParameters[i].Name) &&
-                templateParameters.Count(p => LoggerMessageParameterMapper.NamesMatch(suggested, p.Name)) == 1 &&
+                ((IMethodSymbol)templateParameters[i].ContainingSymbol).Parameters.Count(p =>
+                    LoggerMessageParameterMapper.NamesMatch(suggested, p.Name)) == 1 &&
                 used.Add(suggested))
             {
                 names[i] = suggested;

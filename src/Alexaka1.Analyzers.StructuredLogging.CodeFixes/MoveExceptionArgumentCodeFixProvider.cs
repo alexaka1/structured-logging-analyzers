@@ -169,7 +169,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 model,
                 invocation,
                 template.Value.Argument,
-                exceptionArgument))
+                exceptionArgument,
+                known))
         {
             return null;
         }
@@ -640,7 +641,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         SemanticModel model,
         InvocationExpressionSyntax invocation,
         ArgumentSyntax templateArgument,
-        ArgumentSyntax exceptionArgument)
+        ArgumentSyntax exceptionArgument,
+        KnownSymbols known)
     {
         var arguments = invocation.ArgumentList.Arguments;
         var templateIndex = arguments.IndexOf(templateArgument);
@@ -685,10 +687,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             // Side effects make the order observable, as does reading a value that a call can change.
             var argumentRunsCode = RunsCode(arguments[i].Expression);
             if ((exceptionRunsCode && argumentRunsCode) ||
-                (exceptionRunsCode &&
-                 ReadsValueChangedBy(model, arguments[i].Expression, exceptionArgument.Expression)) ||
-                (argumentRunsCode &&
-                 ReadsValueChangedBy(model, exceptionArgument.Expression, arguments[i].Expression)))
+                CanChange(model, exceptionArgument.Expression, arguments[i].Expression, known) ||
+                CanChange(model, arguments[i].Expression, exceptionArgument.Expression, known))
             {
                 return true;
             }
@@ -780,141 +780,53 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         return false;
     }
 
-    private static bool ReadsValueChangedBy(
+    // Unknown code can change everything except constants, readonly fields, exceptions, and variables that no
+    // lambda or local function assigns.
+    private static bool CanChange(
         SemanticModel model,
+        ExpressionSyntax caller,
         ExpressionSyntax reader,
-        ExpressionSyntax caller) =>
-        ReadsMemberOfSharedValue(model, reader, caller) ||
-        ReadsStateChangedBy(model, reader, caller) ||
-        ReadsLocalUsedByNestedFunction(model, reader, caller);
-
-    // `count` and `pending.Count` can change when unknown code runs first. Only calls into other libraries that
-    // cannot reach the state of this project are known to leave it alone.
-    private static bool ReadsStateChangedBy(
-        SemanticModel model,
-        ExpressionSyntax reader,
-        ExpressionSyntax caller)
+        KnownSymbols known)
     {
-        var readsMember = ReadsMember(reader);
-        foreach (var name in reader.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
-        {
-            var state = model.GetSymbolInfo(name).Symbol;
-            var isMutable = state is IFieldSymbol { IsReadOnly: false, IsConst: false }
-                or IPropertySymbol { SetMethod: not null };
-            if (!isMutable && state is not IPropertySymbol &&
-                !(readsMember && state is IFieldSymbol { IsConst: false }))
-            {
-                continue;
-            }
-
-            var isShared = IsDeclaredHere(model, state!) && !StartsWithLocal(model, name);
-            foreach (var call in caller.DescendantNodesAndSelf().Where(IsCall))
-            {
-                var called = model.GetSymbolInfo(call).Symbol;
-                if (RunsDelegate(model, call) ? isShared || isMutable : isShared && CanReachThisProject(model, call))
-                {
-                    return true;
-                }
-
-                for (var type = call is InvocationExpressionSyntax ? called?.ContainingType : null;
-                     type is not null;
-                     type = type.BaseType)
-                {
-                    if (SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,
-                            state!.ContainingType?.OriginalDefinition))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static bool CanReachThisProject(SemanticModel model, SyntaxNode call) =>
-        model.GetSymbolInfo(call).Symbol is not { } called ||
-        IsDeclaredHere(model, called) ||
-        (call is InvocationExpressionSyntax invocation &&
-         !StartsWithLocal(model, invocation.Expression) &&
-         model.GetSymbolInfo(FirstPart(invocation.Expression)).Symbol is not INamespaceOrTypeSymbol);
-
-    private static bool IsDeclaredHere(SemanticModel model, ISymbol symbol) =>
-        SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, model.Compilation.Assembly);
-
-    private static bool RunsDelegate(SemanticModel model, SyntaxNode call)
-    {
-        var arguments = call switch
-        {
-            InvocationExpressionSyntax invocation => invocation.ArgumentList,
-            BaseObjectCreationExpressionSyntax creation => creation.ArgumentList,
-            _ => null
-        };
-        return model.GetSymbolInfo(call).Symbol is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke } ||
-               arguments?.Arguments.Any(argument =>
-                   model.GetTypeInfo(argument.Expression).ConvertedType?.TypeKind == TypeKind.Delegate) == true;
-    }
-
-    private static bool StartsWithLocal(SemanticModel model, ExpressionSyntax expression) =>
-        model.GetSymbolInfo(FirstPart(expression)).Symbol is ILocalSymbol or IParameterSymbol { IsThis: false };
-
-    // The `order` of `order.Customer.Name`, given either the whole expression or one of its names.
-    private static ExpressionSyntax FirstPart(ExpressionSyntax expression)
-    {
-        while (true)
-        {
-            var previous = expression switch
-            {
-                MemberAccessExpressionSyntax member => member.Expression,
-                ElementAccessExpressionSyntax element => element.Expression,
-                InvocationExpressionSyntax invocation => invocation.Expression,
-                _ when expression.Parent is MemberAccessExpressionSyntax member && member.Name == expression =>
-                    member.Expression,
-                _ when expression is MemberBindingExpressionSyntax or ElementBindingExpressionSyntax ||
-                       expression.Parent is MemberBindingExpressionSyntax =>
-                    expression.Ancestors().OfType<ConditionalAccessExpressionSyntax>()
-                        .First(access => !access.Expression.Contains(expression)).Expression,
-                _ => LiteralSpanMapper.Unwrap(expression)
-            };
-            if (previous == expression)
-            {
-                return expression;
-            }
-
-            expression = previous;
-        }
-    }
-
-    // `last` can change when a lambda or local function that assigns it runs first, and so can `queue.Count`
-    // when one uses `queue`.
-    private static bool ReadsLocalUsedByNestedFunction(
-        SemanticModel model,
-        ExpressionSyntax reader,
-        ExpressionSyntax caller)
-    {
-        if (!caller.DescendantNodesAndSelf().Where(IsCall).Any(call =>
-                RunsDelegate(model, call) ||
-                model.GetSymbolInfo(call).Symbol is IMethodSymbol { MethodKind: MethodKind.LocalFunction }))
+        if (!caller.DescendantNodesAndSelf().Any(node => IsCall(node) && !IsExceptionMember(model, node, known)))
         {
             return false;
         }
 
         var locals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        foreach (var name in reader.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        foreach (var node in reader.DescendantNodesAndSelf(node => node is not AnonymousFunctionExpressionSyntax))
         {
-            if (model.GetSymbolInfo(name).Symbol is { Kind: SymbolKind.Local or SymbolKind.Parameter } local)
+            if (node is ElementAccessExpressionSyntax or ElementBindingExpressionSyntax)
             {
-                locals.Add(local);
+                return true;
+            }
+
+            switch (node is IdentifierNameSyntax ? model.GetSymbolInfo(node).Symbol : null)
+            {
+                case IPropertySymbol when !IsExceptionMember(model, node, known):
+                case IFieldSymbol { IsConst: false, IsReadOnly: false }:
+                // The parameter of a primary constructor is a field in the rest of the type.
+                case IParameterSymbol
+                    {
+                        ContainingSymbol: IMethodSymbol { MethodKind: MethodKind.Constructor } constructor
+                    }
+                    when constructor.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is TypeDeclarationSyntax):
+                    return true;
+                case { Kind: SymbolKind.Local or SymbolKind.Parameter } local:
+                    locals.Add(local);
+                    break;
             }
         }
 
-        if (locals.Count == 0)
-        {
-            return false;
-        }
+        return locals.Count > 0 && IsAssignedByNestedFunction(model, reader, locals);
+    }
 
-        var readsMember = ReadsMember(reader);
-        SyntaxNode? member = reader.FirstAncestorOrSelf<MemberDeclarationSyntax>();
+    private static bool IsAssignedByNestedFunction(
+        SemanticModel model,
+        ExpressionSyntax expression,
+        HashSet<ISymbol> locals)
+    {
+        SyntaxNode? member = expression.FirstAncestorOrSelf<MemberDeclarationSyntax>();
         foreach (var node in (member is GlobalStatementSyntax ? member.Parent! : member)?.DescendantNodes() ?? [])
         {
             var flow = node switch
@@ -927,9 +839,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             // The function around the logging call declares some of the locals itself.
             if (flow is not null &&
                 (!flow.Succeeded ||
-                 locals.Except(flow.VariablesDeclared, SymbolEqualityComparer.Default).Any(local =>
-                     flow.WrittenInside.Contains(local!, SymbolEqualityComparer.Default) ||
-                     (readsMember && flow.ReadInside.Contains(local!, SymbolEqualityComparer.Default)))))
+                 locals.Except(flow.VariablesDeclared, SymbolEqualityComparer.Default)
+                     .Any(local => flow.WrittenInside.Contains(local!, SymbolEqualityComparer.Default))))
             {
                 return true;
             }
@@ -938,37 +849,11 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         return false;
     }
 
-    private static bool ReadsMember(ExpressionSyntax reader) =>
-        reader.DescendantNodesAndSelf().Any(node => node is MemberAccessExpressionSyntax
-            or ElementAccessExpressionSyntax or ConditionalAccessExpressionSyntax);
-
-    // `errors.Count` can change when `errors.Dequeue()` runs first.
-    private static bool ReadsMemberOfSharedValue(
-        SemanticModel model,
-        ExpressionSyntax reader,
-        ExpressionSyntax caller)
-    {
-        if (!ReadsMember(reader))
-        {
-            return false;
-        }
-
-        foreach (var name in reader.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
-        {
-            if (model.GetSymbolInfo(name).Symbol is
-                {
-                    Kind: SymbolKind.Local or SymbolKind.Parameter or SymbolKind.Field or SymbolKind.Property
-                } value &&
-                caller.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(other =>
-                    other.Identifier.ValueText == value.Name &&
-                    SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(other).Symbol, value)))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    // `ex.InnerException`, `ex.GetBaseException()`, and `new TimeoutException()` have no effect on other values.
+    private static bool IsExceptionMember(SemanticModel model, SyntaxNode node, KnownSymbols known) =>
+        model.GetSymbolInfo(node).Symbol is { ContainingType: { } type } member &&
+        LoggerMessageParameterMapper.IsException(type, known) &&
+        !SymbolEqualityComparer.Default.Equals(member.ContainingAssembly, model.Compilation.Assembly);
 
     private static bool IsCall(SyntaxNode node) =>
         node is BaseObjectCreationExpressionSyntax or AwaitExpressionSyntax or InvocationExpressionSyntax
@@ -1006,16 +891,18 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             bound.Syntax.ArgumentList.Arguments[invocation.ArgumentList.Arguments.IndexOf(template.Argument) + 1];
         var movedArguments =
             TemplateArgumentResolver.MapArguments(bound.Model, bound.Syntax, bound.Method, cancellationToken);
-        return OtherArguments(arguments.FindAll(argument => argument.Argument != exceptionArgument), template.Argument)
-            .SequenceEqual(OtherArguments(movedArguments, movedTemplate));
+        return LaterArguments(arguments.FindAll(argument => argument.Argument != exceptionArgument), template.Argument)
+            .SequenceEqual(LaterArguments(movedArguments, movedTemplate));
 
-        static IEnumerable<(string, string)> OtherArguments(
+        static IEnumerable<(string?, string)> LaterArguments(
             List<BoundTemplateArgument> arguments, ArgumentSyntax template)
         {
             var ordinal = arguments.Find(argument => argument.Argument == template).Ordinal;
-            return arguments.Where(argument =>
-                    argument.Ordinal > ordinal && !PropertyArgumentMapper.IsTemplateValue(argument.Parameter))
-                .Select(argument => (argument.Parameter.Name, argument.Expression.ToString()));
+            return arguments.Where(argument => argument.Ordinal > ordinal)
+                .OrderBy(argument => argument.Ordinal)
+                .Select(argument => (
+                    PropertyArgumentMapper.IsTemplateValue(argument.Parameter) ? null : argument.Parameter.Name,
+                    argument.Expression.ToString()));
         }
     }
 
