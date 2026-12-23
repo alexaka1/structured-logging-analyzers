@@ -97,6 +97,28 @@ public sealed class PackageVersionMatrixTests
     }
 
     [Theory]
+    [MemberData(nameof(NLogVersions))]
+    public Task NLog_overloads_without_values_are_recognized(string version)
+    {
+        return AnalyzerTestHost.VerifyPackageVersionAsync(
+            /*lang=csharp*/ """
+                            using System;
+                            using NLog;
+                            class C
+                            {
+                                void M(Logger logger, ILogger contract, Exception ex, int id)
+                                {
+                                    logger.Info({|AASL0007:$"User {id}"|});
+                                    contract.Info({|AASL0007:$"User {id}"|});
+                                    logger.Error(ex, {|AASL0007:$"User {id}"|});
+                                }
+                            }
+                            """,
+            PackageVersionMatrix.NLogId,
+            version);
+    }
+
+    [Theory]
     [MemberData(nameof(NLog6Versions))]
     public Task NLog_6_concrete_logger_analyzes_four_argument_array_overload(string version)
     {

@@ -49,7 +49,29 @@ internal sealed class LoggingInvocationClassifier
     public static bool IsNLogType(INamedTypeSymbol? type) =>
         type?.ContainingNamespace is { Name: "NLog", ContainingNamespace.IsGlobalNamespace: true };
 
-    public static bool IsSerilogPushProperty(IMethodSymbol method)
+    /// <summary>
+    /// <c>logger.BeginScope($"...")</c> binds to <c>ILogger.BeginScope&lt;string&gt;</c> instead of the
+    /// template extension, so the scope silently loses its structure.
+    /// </summary>
+    public bool IsStringScope(IMethodSymbol method) =>
+        method is { Name: "BeginScope", TypeArguments: { Length: 1 } types } &&
+        types[0].SpecialType == SpecialType.System_String &&
+        (_known.Logger is not null
+            ? SymbolEqualityComparer.Default.Equals(method.ContainingType, _known.Logger)
+            : LoggerMessageParameterMapper.IsMicrosoftLoggingType(method.ContainingType, "ILogger"));
+
+    /// <summary>
+    /// Matches <c>LogContext.PushProperty(name, value)</c> and <c>ForContext(propertyName, value)</c>.
+    /// </summary>
+    public bool IsSerilogContextProperty(IMethodSymbol method) =>
+        IsSerilogPushProperty(method) ||
+        (method is { Name: "ForContext", TypeParameters.Length: 0, Parameters.Length: 3 } &&
+         method.Parameters[0].Type.SpecialType == SpecialType.System_String &&
+         // Other ILogger implementations can declare it differently, and the fix writes `destructureObjects: true`.
+         method.Parameters[2] is { Name: "destructureObjects", Type.SpecialType: SpecialType.System_Boolean } &&
+         IsSerilogLoggerOrLog(method.ContainingType));
+
+    private static bool IsSerilogPushProperty(IMethodSymbol method)
     {
         if (method.Name != "PushProperty")
         {
@@ -76,6 +98,11 @@ internal sealed class LoggingInvocationClassifier
             return false;
         }
 
+        return IsSerilogLoggerOrLog(containing);
+    }
+
+    private bool IsSerilogLoggerOrLog(INamedTypeSymbol containing)
+    {
         if (_known.SerilogLogger is { } logger)
         {
             if (SymbolEqualityComparer.Default.Equals(containing, logger) ||
@@ -171,14 +198,38 @@ internal sealed class LoggingInvocationClassifier
 
     private string? ResolveTemplateParameterName(IMethodSymbol method)
     {
-        foreach (var attribute in method.GetAttributes())
+        for (var current = method; current is not null; current = current.OverriddenMethod)
         {
-            if (attribute.AttributeClass?.Name == MessageTemplateFormatMethodAttribute &&
-                attribute.ConstructorArguments.Length > 0 &&
-                attribute.ConstructorArguments[0].Value is string parameterName)
+            foreach (var attribute in current.GetAttributes())
             {
-                return parameterName;
+                if (attribute.AttributeClass?.Name == MessageTemplateFormatMethodAttribute &&
+                    attribute.ConstructorArguments.Length > 0 &&
+                    attribute.ConstructorArguments[0].Value is string parameterName)
+                {
+                    // An override can name its parameters differently.
+                    foreach (var parameter in current.Parameters)
+                    {
+                        if (parameter.Name == parameterName)
+                        {
+                            return method.Parameters[parameter.Ordinal].Name;
+                        }
+                    }
+
+                    return parameterName;
+                }
             }
+        }
+
+        // NLog annotates only the overloads that take values. The message is the last parameter of the
+        // others; in the obsolete `Info(string message, Exception exception)` the exception is already in place.
+        if (IsNLogType(method.ContainingType) &&
+            method.ContainingType.Name is "Logger" or "ILogger" or "ILoggerBase" or "ILoggerExtensions"
+                or "LogEventBuilder" &&
+            method.Parameters.Length > 0 &&
+            method.Parameters[method.Parameters.Length - 1] is
+                { Name: "message", Type.SpecialType: SpecialType.System_String })
+        {
+            return "message";
         }
 
         if (IsMicrosoftLoggerExtensions(method))

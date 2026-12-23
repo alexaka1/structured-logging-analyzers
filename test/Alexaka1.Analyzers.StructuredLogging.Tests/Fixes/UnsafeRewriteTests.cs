@@ -46,6 +46,8 @@ public sealed class UnsafeRewriteTests
     [Theory]
     [InlineData("""maybe?.LogInformation({|AASL0007:$"x {id}"|});""", """maybe?.LogInformation("x {Id}", id);""")]
     [InlineData("""mel.LogInformation({|AASL0007:$"{id,Width}"|});""", """mel.LogInformation("{Id,5}", id);""")]
+    [InlineData("""nlog.Info({|AASL0007:$"x {id}"|});""", """nlog.Info("x {Id}", id);""")]
+    [InlineData("""mel.BeginScope({|AASL0007:$"x {id}"|});""", """mel.BeginScope("x {Id}", id);""")]
     [InlineData("mel.LogError(\n    ex, // why\n    {|AASL0007:$\"x {id}\"|});",
         "mel.LogError(\n    ex, // why\n    \"x {Id}\", id);")]
     [InlineData("""mel.LogInformation({|AASL0007:$"{id.ToString()} {string.Join(",", names)}"|});""",
@@ -56,6 +58,8 @@ public sealed class UnsafeRewriteTests
     [InlineData("""maybe?.LogInformation({|AASL0007:$"{names}"|});""", null)]
     [InlineData("""mel.LogInformation({|AASL0007:$"{ /* keep */ id}"|});""", null)]
     [InlineData("""Audit({|AASL0007:$"x {id}"|});""", null)]
+    [InlineData("""Console.WriteLine($"{mel.BeginScope({|AASL0007:"x" + id|})}");""", null)]
+    [InlineData("""((NLog.ILogger)nlog).Error({|AASL0007:$"Failed {ex}"|});""", null)]
     [InlineData("""mel.LogInformation({|AASL0007:$"{null}"|});""", null)]
     [InlineData("""mel.ZLogInformation({|AASL0007:$"{id}"|});""", null)]
     public Task Convert_interpolation(string statement, string? expected) =>
@@ -110,6 +114,7 @@ public sealed class UnsafeRewriteTests
     [InlineData("Log.Error(\"\"\"a\"\"{Ex}\"b\"\"\", {|AASL0005:ex|});", null)]
     [InlineData("Log.Error($$\"\"\"a\"\"{Ex}\"b\"\"\", {|AASL0005:ex|});", null)]
     [InlineData("Log.Error(\"\"\"\n    \"\"{Ex}\"\n    \"\"\", {|AASL0005:ex|});", null)]
+    [InlineData("""mel.LogError("{A} {Ex}", new object[] { id, {|AASL0005:ex|} });""", null)]
     [InlineData("Log.Error(\"{A} {Ex}\",\n#if !DEBUG\n    id,\n#endif\n    {|AASL0005:ex|});", null)]
     public Task Move_exception(string statement, string? expected) =>
         VerifyAsync("AASL0005", typeof(MoveExceptionArgumentCodeFixProvider), statement, expected);

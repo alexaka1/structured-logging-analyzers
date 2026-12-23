@@ -33,6 +33,27 @@ public sealed class DetectionTests
             requireSuccessfulCompilation: true);
 
     [Theory]
+    [InlineData("""nlog.Info({|AASL0007:$"User {id}"|});""")]
+    [InlineData("""inlog.Info({|AASL0007:"User " + id|});""")]
+    [InlineData("""nlog.Error(ex, {|AASL0007:$"User {id}"|});""")]
+    [InlineData("""nlog.Log(NLog.LogLevel.Info, {|AASL0007:$"User {id}"|});""")]
+    [InlineData("""nlog.Info("Done{|AASL0011:.|}");""")]
+    [InlineData("""NLog.ILoggerExtensions.ForInfoEvent(nlog).Message({|AASL0007:$"User {id}"|}).Log();""")]
+    public Task NLog_overloads_without_values_are_recognized(string statement) => VerifyStatementAsync(statement);
+
+    // NLog prints these holes verbatim, so naming advice would change the message.
+    [Fact]
+    public Task NLog_holes_without_values_are_text() => VerifyStatementAsync("""nlog.Info("Use {user_id} or {0}");""");
+
+    [Theory]
+    [InlineData("""mel.BeginScope({|AASL0007:$"Order {id}"|});""")]
+    [InlineData("""mel.BeginScope({|AASL0007:"Order " + id|});""")]
+    [InlineData("""mel.BeginScope("Order");""")]
+    [InlineData("""mel.BeginScope(text);""")]
+    [InlineData("""mel.BeginScope(text ?? "none");""")]
+    public Task BeginScope_reports_text_assembled_in_place(string statement) => VerifyStatementAsync(statement);
+
+    [Theory]
     [InlineData("mel.LogError(ex, null);")]
     [InlineData("mel.LogError(ex, default(string));")]
     [InlineData("mel.LogError(ex, string.Empty);")]
@@ -40,10 +61,25 @@ public sealed class DetectionTests
     public Task Missing_message_is_constant(string statement) => VerifyStatementAsync(statement);
 
     [Theory]
+    [InlineData("""mel.LogError("{A} {B}", new object[] { id, {|AASL0005:ex|} });""")]
+    [InlineData("""mel.LogError("{A}", args: [{|AASL0005:ex|}]);""")]
+    [InlineData("""Log.Error("{A}", (new object[] { {|AASL0005:ex|} }));""")]
+    public Task Exception_in_explicit_params_array_is_reported(string statement) => VerifyStatementAsync(statement);
+
+    [Theory]
+    [InlineData("""Log.Information("{|AASL0001:{A}|}", (new { Id = 1 }));""")]
+    [InlineData("""Log.Information("{|AASL0001:{A}|}", new { Id = 1 }!);""")]
+    [InlineData("""var value = new { Id = 1 }; Log.Information("{|AASL0001:{A}|}", value);""")]
+    public Task Wrapped_values_are_classified_like_bare_ones(string statement) => VerifyStatementAsync(statement);
+
+    [Theory]
+    [InlineData("""Log.Information("{|AASL0002:{A}|}", new Dictionary<string, User>());""")]
+    [InlineData("""Log.Information("{|AASL0002:{A}|}", (IDictionary<string, User>)null!);""")]
     [InlineData("""Log.Information("{|AASL0002:{A}|}", new List<List<User>>());""")]
     [InlineData("""Log.Information("{A}", new Dictionary<string, List<int>>());""")]
     [InlineData("""Log.Information("{A}", new List<List<int>>());""")]
     [InlineData("""Log.Information("{A}", new List<int>[0]);""")]
+    [InlineData("""KeyValuePair<string, User>? pair = null; Log.Information("{|AASL0002:{A}|}", pair);""")]
     [InlineData("""Log.Information("{|AASL0002:{A}|}", (new object[] { user }));""")]
     [InlineData("""Log.Information("{A}", new Node());""")]
     [InlineData("""Log.Information("{A}", typeof(User).GetMethod("ToString"));""")]
@@ -91,6 +127,33 @@ public sealed class DetectionTests
     [InlineData("Log.Information(\"\"\"  \n   {|AASL0009:{userId}|}\n   \"\"\", 1);")]
     public Task Holes_are_located_inside_unusual_literals(string statement) => VerifyStatementAsync(statement);
 
+    [Theory]
+    [InlineData("""{|AASL0003:Log.ForContext("User", user)|};""")]
+    [InlineData("""Log.ForContext({|AASL0010:"user_id"|}, id);""")]
+    [InlineData("""{|AASL0003:Log.Logger.ForContext("User", user)|};""")]
+    [InlineData("""Log.ForContext("User", user, destructureObjects: true);""")]
+    [InlineData("""Log.ForContext("UserId", id);""")]
+    public Task Serilog_ForContext_property_is_checked(string statement) => VerifyStatementAsync(statement);
+
+    [Fact]
+    public Task Other_ForContext_signatures_are_ignored() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        class User { }
+                        class Adapter : Serilog.ILogger
+                        {
+                            public void Write(Serilog.Events.LogEvent logEvent) { }
+                            public Serilog.ILogger ForContext(string propertyName, object value, bool destructure = false) => this;
+                            void M(User user) => ForContext("User", user);
+                        }
+                        class OtherAdapter : Serilog.ILogger
+                        {
+                            public void Write(Serilog.Events.LogEvent logEvent) { }
+                            public Serilog.ILogger ForContext(string propertyName, object value, int destructureObjects = 0) => this;
+                            void M(User user) => ForContext("User", user);
+                        }
+                        """,
+        requireSuccessfulCompilation: true);
+
     [Fact]
     public Task Wrapper_can_forward_its_own_template() => AnalyzerTestHost.VerifyAsync(
         /*lang=csharp*/ """
@@ -132,6 +195,22 @@ public sealed class DetectionTests
         requireSuccessfulCompilation: true);
 
     [Fact]
+    public Task Attribute_on_an_overridden_method_applies() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using Serilog.Core;
+                        class BaseLog
+                        {
+                            [MessageTemplateFormatMethod("template")]
+                            public virtual void Write(string template, params object[] args) { }
+                        }
+                        class SubLog : BaseLog
+                        {
+                            public override void Write(string message, params object[] args) { }
+                        }
+                        class C { void M(SubLog log) => log.Write("{|AASL0009:{userId}|}", 1); }
+                        """);
+
+    [Fact]
     public Task Contextual_logger_accepts_categories_the_type_does_not_own() => AnalyzerTestHost.VerifyAsync(
         /*lang=csharp*/ """
                         using Microsoft.Extensions.Logging;
@@ -148,6 +227,14 @@ public sealed class DetectionTests
                             Worker Create() => new Worker(Log.ForContext<Worker>());
                             Worker CreateShort() => new(Log.ForContext<Worker>());
                         }
+                        """);
+
+    [Fact]
+    public Task Contextual_logger_compares_type_arguments() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        using Microsoft.Extensions.Logging;
+                        class Same<T>(ILogger<Same<T>> log) { }
+                        class Closed<T>({|AASL0004:ILogger<Closed<int>>|} log) { }
                         """);
 
     [Fact]
