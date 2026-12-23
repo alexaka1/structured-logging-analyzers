@@ -142,27 +142,36 @@ public sealed class PackageVersionMatrixTests
             version);
     }
 
-    [Fact]
-    public async Task NLog_4_primitive_overload_lacks_template_attribute()
-    {
-        var source = /*lang=csharp*/ """
-                                     using NLog;
-                                     class C
-                                     {
-                                         void M(Logger logger)
-                                         {
-                                             logger.Info("{myProperty}", 1);
-                                         }
-                                     }
-                                     """;
-        var references = NuGetPackageResolver.GetReferences(
-            (PackageVersionMatrix.NLogId, PackageVersionMatrix.NLog4));
-        var diagnostics = await AnalyzerTestHost.GetDiagnosticsAsync(
-            source,
-            references: references,
-            requireSuccessfulCompilation: true);
-        Assert.DoesNotContain(diagnostics, d => d.Id == "AASL0009");
-    }
+    [Theory]
+    [MemberData(nameof(NLogVersions))]
+    public Task NLog_interface_overload_without_template_attribute_is_recognized(string version) =>
+        AnalyzerTestHost.VerifyPackageVersionAsync(
+            """
+            class C
+            {
+                void M(NLog.ILogger logger, bool ok) { logger.Error("Ok {|AASL0009:{isOk}|}", ok); }
+            }
+            """,
+            PackageVersionMatrix.NLogId,
+            version);
+
+    // NLog 4 has no template attribute on the overloads that take one string, number, or object.
+    [Theory]
+    [InlineData("""logger.Info("User {|AASL0009:{userName}|} signed in", name);""")]
+    [InlineData("""logger.Info("Order {|AASL0008:{0}|} saved{|AASL0011:.|}", id);""")]
+    [InlineData("""logger.Info({|AASL0007:$"User {id}"|}, name);""")]
+    [InlineData("""logger.Info("Failed {why}", ex);""")]
+    public Task NLog_4_single_value_overloads_are_recognized(string statement) =>
+        AnalyzerTestHost.VerifyPackageVersionAsync(
+            $$"""
+              using System;
+              class C
+              {
+                  void M(NLog.Logger logger, string name, int id, Exception ex) { {{statement}} }
+              }
+              """,
+            PackageVersionMatrix.NLogId,
+            PackageVersionMatrix.NLog4);
 
     [Theory]
     [MemberData(nameof(MelVersions))]

@@ -523,7 +523,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             }
 
             var type = context.SemanticModel.GetTypeInfo(expression, context.CancellationToken).Type;
-            var isAnonymous = type is { IsAnonymousType: true };
+            // The compiler also gives some lambdas an anonymous delegate type.
+            var isAnonymous = type is { IsAnonymousType: true, TypeKind: TypeKind.Class };
             if (!isAnonymous && !TypeClassifier.NeedsDestructuring(type))
             {
                 continue;
@@ -719,7 +720,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        if (nameArgument is { } name)
+        if (nameArgument is { Expression.ContainsDiagnostics: false } name)
         {
             var nameExpression = name.Expression;
             var constant = context.SemanticModel.GetConstantValue(nameExpression, context.CancellationToken);

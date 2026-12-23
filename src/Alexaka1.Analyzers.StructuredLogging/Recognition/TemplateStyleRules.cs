@@ -124,9 +124,9 @@ internal static class TemplateStyleRules
         for (var i = 0; i < count; i++)
         {
             var suggested = PropertyNaming.Suggest(templateParameters[i].Name, style);
-            if (LoggerMessageParameterMapper.NamesMatch(suggested, templateParameters[i].Name))
+            if (LoggerMessageParameterMapper.NamesMatch(suggested, templateParameters[i].Name) && used.Add(suggested))
             {
-                names[i] = ExpressionPropertyName.Uniquify(suggested, used);
+                names[i] = suggested;
             }
         }
 
@@ -469,7 +469,7 @@ internal static class TemplateStyleRules
                     hole.BindsArgument &&
                     !ContainsWhitespace(hole.PropertyName) &&
                     !MergesWithAnotherHole(named, suggestions, hole.PropertyName, suggested) &&
-                    target.CanRenameTo(suggested)
+                    target.CanRename(hole.PropertyName, suggested)
                         ? "true"
                         : "false");
 

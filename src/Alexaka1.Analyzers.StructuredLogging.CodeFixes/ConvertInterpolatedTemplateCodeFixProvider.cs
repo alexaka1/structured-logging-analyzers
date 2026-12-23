@@ -139,7 +139,7 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
     {
         var argument = interpolated.FirstAncestorOrSelf<ArgumentSyntax>();
         var invocation = argument?.FirstAncestorOrSelf<InvocationExpressionSyntax>();
-        if (argument is null || invocation is null)
+        if (argument is null || invocation is null || invocation.ArgumentList.ContainsDiagnostics)
         {
             return null;
         }
@@ -147,7 +147,7 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
         var literal = SyntaxFactory.LiteralExpression(
                 SyntaxKind.StringLiteralExpression,
                 SyntaxFactory.Literal(template))
-            .WithTriviaFrom(interpolated);
+            .WithLeadingTrivia(interpolated.GetLeadingTrivia());
         var newTemplateArgument = argument.WithExpression(literal);
 
         var method = LoggingInvocationClassifier.ResolveMethod(model, invocation, cancellationToken);
@@ -169,10 +169,13 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
             return null;
         }
 
+        // A line break or comment after the template belongs after the values.
+        var values = valueExpressions.ConvertAll(SyntaxFactory.Argument);
+        values[values.Count - 1] = values[values.Count - 1].WithTrailingTrivia(argument.GetTrailingTrivia());
         var updatedInvocation = invocation.WithArgumentList(invocation.ArgumentList.WithArguments(
             arguments
                 .Replace(argument, newTemplateArgument)
-                .InsertRange(templateIndex + 1, valueExpressions.Select(SyntaxFactory.Argument))));
+                .InsertRange(templateIndex + 1, values)));
         if (RewrittenInvocation.Bind(model, invocation, updatedInvocation, cancellationToken) is not { } bound ||
             // NLog's obsolete `Error(string message, Exception exception)` leaves the hole empty.
             IsException(bound.Method.OriginalDefinition.Parameters.Last().Type) ||
@@ -188,7 +191,12 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
             TemplateArgumentResolver.FindTemplate(
                     bound.Model, bound.Syntax, bound.Method, templateParameter, cancellationToken)
                 ?.Expression is not LiteralExpressionSyntax { Token.ValueText: var boundTemplate } ||
-            boundTemplate != template)
+            boundTemplate != template ||
+            // The first value would become the `eventId` of `Audit(string template, int eventId, params object[] values)`.
+            bound.Method.Parameters
+                .SkipWhile(parameter => parameter.Name != templateParameter)
+                .Skip(1)
+                .Any(parameter => !PropertyArgumentMapper.IsTemplateValue(parameter)))
         {
             return null;
         }

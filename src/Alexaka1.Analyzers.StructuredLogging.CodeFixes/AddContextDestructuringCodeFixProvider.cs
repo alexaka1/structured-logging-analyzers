@@ -26,7 +26,9 @@ public sealed class AddContextDestructuringCodeFixProvider : CodeFixProvider
         foreach (var diagnostic in context.Diagnostics)
         {
             var invocation = FindInvocation(root, diagnostic.Location.SourceSpan);
-            if (invocation is null || invocation.ArgumentList.Arguments.Count != 2)
+            if (invocation is null ||
+                invocation.ArgumentList.Arguments.Count != 2 ||
+                invocation.ArgumentList.ContainsDiagnostics)
             {
                 continue;
             }
@@ -57,12 +59,15 @@ public sealed class AddContextDestructuringCodeFixProvider : CodeFixProvider
             return document;
         }
 
+        var value = invocation.ArgumentList.Arguments[1];
         var destructure = SyntaxFactory.Argument(
                 SyntaxFactory.NameColon(SyntaxFactory.IdentifierName("destructureObjects")),
                 default,
                 SyntaxFactory.LiteralExpression(SyntaxKind.TrueLiteralExpression))
-            .WithLeadingTrivia(SyntaxFactory.Space);
-        var updated = invocation.WithArgumentList(invocation.ArgumentList.AddArguments(destructure));
+            .WithLeadingTrivia(SyntaxFactory.Space)
+            .WithTrailingTrivia(value.GetTrailingTrivia());
+        var updated = invocation.WithArgumentList(invocation.ArgumentList.WithArguments(
+            invocation.ArgumentList.Arguments.Replace(value, value.WithoutTrailingTrivia()).Add(destructure)));
         return document.WithSyntaxRoot(root.ReplaceNode(invocation, updated));
     }
 

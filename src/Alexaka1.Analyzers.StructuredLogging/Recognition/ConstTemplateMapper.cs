@@ -165,12 +165,18 @@ internal struct TemplateTarget
         return LoggerMessageParameterMapper.IsSpecialPlaceholder(_parameters, propertyName);
     }
 
-    /// <summary>[LoggerMessage] holes bind to parameters by name, so a rename must keep matching one.</summary>
-    public bool CanRenameTo(string name)
+    /// <summary>[LoggerMessage] holes bind to parameters by name, so a rename must keep matching the same one.</summary>
+    public bool CanRename(string current, string suggested)
     {
-        return _known is null || _method is null ||
-               LoggerMessageParameterMapper.FindByPlaceholder(
-                   LoggerMessageParameterMapper.Classify(_method, _known), name) is not null;
+        if (_known is null || _method is null)
+        {
+            return true;
+        }
+
+        var parameters = LoggerMessageParameterMapper.Classify(_method, _known);
+        return LoggerMessageParameterMapper.FindByPlaceholder(parameters, suggested) is { } match &&
+               (LoggerMessageParameterMapper.FindByPlaceholder(parameters, current) is not { } bound ||
+                SymbolEqualityComparer.Default.Equals(bound, match));
     }
 
     public ImmutableArray<IParameterSymbol>? GetLoggerMessageTemplateParameters()

@@ -69,6 +69,9 @@ only to that diagnostic and wins when set. The prefix-level key applies to
 each rule that has no valid rule-scoped value. Invalid values are ignored and
 fall through to the next level.
 
+In `dotnet build`, `.editorconfig` severities do not apply to `.razor` files.
+Set those in a `.globalconfig` file instead.
+
 Use the .NET 11 SDK to build and test this repository.
 
 ```shell

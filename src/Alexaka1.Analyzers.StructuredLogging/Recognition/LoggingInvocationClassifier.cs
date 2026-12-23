@@ -220,16 +220,21 @@ internal sealed class LoggingInvocationClassifier
             }
         }
 
-        // NLog annotates only the overloads that take values. The message is the last parameter of the
-        // others; in the obsolete `Info(string message, Exception exception)` the exception is already in place.
+        // NLog does not annotate the overloads without values, nor some with a single value, mostly in NLog 4.
+        // In the obsolete `Info(string message, Exception exception)` the exception is already in place.
         if (IsNLogType(method.ContainingType) &&
             method.ContainingType.Name is "Logger" or "ILogger" or "ILoggerBase" or "ILoggerExtensions"
                 or "LogEventBuilder" &&
             method.Parameters.Length > 0 &&
-            method.Parameters[method.Parameters.Length - 1] is
-                { Name: "message", Type.SpecialType: SpecialType.System_String })
+            !LoggerMessageParameterMapper.IsException(method.Parameters[method.Parameters.Length - 1].Type, _known))
         {
-            return "message";
+            foreach (var parameter in method.Parameters)
+            {
+                if (parameter is { Name: "message", Type.SpecialType: SpecialType.System_String })
+                {
+                    return "message";
+                }
+            }
         }
 
         if (IsMicrosoftLoggerExtensions(method))

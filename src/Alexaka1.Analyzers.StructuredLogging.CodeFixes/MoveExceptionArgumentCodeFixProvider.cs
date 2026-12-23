@@ -143,7 +143,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         // Moving text between #if and #endif would change which build contains it.
-        if (invocation.ArgumentList.ContainsDirectives)
+        if (invocation.ArgumentList.ContainsDirectives || invocation.ArgumentList.ContainsDiagnostics)
         {
             return null;
         }
@@ -156,7 +156,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 classifier.GetDialect(method),
                 LoggingInvocationClassifier.IsNLogType(method.ContainingType),
                 classifier.IsZLogger(method),
-                isOnlyValue: arguments.FindAll(a => a.Ordinal > template.Value.Ordinal).Count == 1,
+                valueCount: arguments.FindAll(a =>
+                    a.Ordinal > template.Value.Ordinal && PropertyArgumentMapper.IsTemplateValue(a.Parameter)).Count,
                 argumentIndex,
                 cancellationToken,
                 out var allowsPlainMessageOverload))
@@ -494,12 +495,13 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         TemplateDialect dialect,
         bool isNLog,
         bool isZLogger,
-        bool isOnlyValue,
+        int valueCount,
         int argumentIndex,
         CancellationToken cancellationToken,
         out bool allowsPlainMessageOverload)
     {
         allowsPlainMessageOverload = false;
+        var isOnlyValue = valueCount == 1;
         var hasMap = LiteralSpanMapper.TryMap(model, templateExpression, cancellationToken, out var map);
         string? templateText;
         if (hasMap)
@@ -616,6 +618,12 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
 
         // NLog formats by index, and so prints named holes verbatim, once the first hole is positional.
         if (isNLog && !allRemainingPositional && holes[argumentIndex == 0 ? 1 : 0].IsPositional)
+        {
+            return false;
+        }
+
+        // Serilog captures values without a hole, but only while the template has a named hole.
+        if (dialect == TemplateDialect.Serilog && allRemainingPositional && valueCount > holes.Length)
         {
             return false;
         }
@@ -771,23 +779,93 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         SemanticModel model,
         ExpressionSyntax reader,
         ExpressionSyntax caller) =>
-        ReadsMemberOfSharedValue(model, reader, caller) || ReadsStateOfCalledType(model, reader, caller);
+        ReadsMemberOfSharedValue(model, reader, caller) ||
+        ReadsStateOfCalledType(model, reader, caller) ||
+        ReadsLocalUsedByNestedFunction(model, reader, caller);
 
-    // `count` can change when a method of the type that declares it runs first.
+    // `count` can change when a method of the type that declares it runs first, and so can `pending.Count`
+    // when `pending` is readonly.
     private static bool ReadsStateOfCalledType(
         SemanticModel model,
         ExpressionSyntax reader,
         ExpressionSyntax caller)
     {
+        var readsMember = ReadsMember(reader);
         foreach (var name in reader.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
         {
             var state = model.GetSymbolInfo(name).Symbol;
-            if (state is IFieldSymbol { IsReadOnly: false, IsConst: false }
-                    or IPropertySymbol { SetMethod: not null } &&
-                caller.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any(call =>
-                    SymbolEqualityComparer.Default.Equals(
-                        model.GetSymbolInfo(call).Symbol?.ContainingType,
-                        state.ContainingType)))
+            var isMutable = state is IFieldSymbol { IsReadOnly: false, IsConst: false }
+                or IPropertySymbol { SetMethod: not null };
+            if (!isMutable && state is not IPropertySymbol &&
+                !(readsMember && state is IFieldSymbol { IsConst: false }))
+            {
+                continue;
+            }
+
+            foreach (var call in caller.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
+            {
+                var called = model.GetSymbolInfo(call).Symbol;
+                // The body of a delegate is unknown, but it is most likely written in this type.
+                var isDelegate = called is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke };
+                var calledType = isDelegate
+                    ? model.GetEnclosingSymbol(call.SpanStart)?.ContainingType
+                    : called?.ContainingType;
+                if ((isDelegate && isMutable) ||
+                    SymbolEqualityComparer.Default.Equals(calledType, state!.ContainingType))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // `last` can change when a lambda or local function that assigns it runs first, and so can `queue.Count`
+    // when one uses `queue`.
+    private static bool ReadsLocalUsedByNestedFunction(
+        SemanticModel model,
+        ExpressionSyntax reader,
+        ExpressionSyntax caller)
+    {
+        if (!caller.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any(call =>
+                model.GetSymbolInfo(call).Symbol is IMethodSymbol
+                {
+                    MethodKind: MethodKind.DelegateInvoke or MethodKind.LocalFunction
+                }))
+        {
+            return false;
+        }
+
+        var locals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        foreach (var name in reader.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        {
+            if (model.GetSymbolInfo(name).Symbol is { Kind: SymbolKind.Local or SymbolKind.Parameter } local)
+            {
+                locals.Add(local);
+            }
+        }
+
+        if (locals.Count == 0)
+        {
+            return false;
+        }
+
+        var readsMember = ReadsMember(reader);
+        SyntaxNode? member = reader.FirstAncestorOrSelf<MemberDeclarationSyntax>();
+        foreach (var node in (member is GlobalStatementSyntax ? member.Parent! : member)?.DescendantNodes() ?? [])
+        {
+            var flow = node switch
+            {
+                AnonymousFunctionExpressionSyntax lambda => model.AnalyzeDataFlow(lambda),
+                LocalFunctionStatementSyntax { Body: { } body } => model.AnalyzeDataFlow(body),
+                LocalFunctionStatementSyntax { ExpressionBody.Expression: { } body } => model.AnalyzeDataFlow(body),
+                _ => null
+            };
+            if (flow is not null &&
+                (!flow.Succeeded ||
+                 flow.WrittenInside.Any(locals.Contains) ||
+                 (readsMember && flow.ReadInside.Any(locals.Contains))))
             {
                 return true;
             }
@@ -796,14 +874,17 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         return false;
     }
 
+    private static bool ReadsMember(ExpressionSyntax reader) =>
+        reader.DescendantNodesAndSelf().Any(node => node is MemberAccessExpressionSyntax
+            or ElementAccessExpressionSyntax or ConditionalAccessExpressionSyntax);
+
     // `errors.Count` can change when `errors.Dequeue()` runs first.
     private static bool ReadsMemberOfSharedValue(
         SemanticModel model,
         ExpressionSyntax reader,
         ExpressionSyntax caller)
     {
-        if (!reader.DescendantNodesAndSelf().Any(node => node is MemberAccessExpressionSyntax
-                or ElementAccessExpressionSyntax or ConditionalAccessExpressionSyntax))
+        if (!ReadsMember(reader))
         {
             return false;
         }
