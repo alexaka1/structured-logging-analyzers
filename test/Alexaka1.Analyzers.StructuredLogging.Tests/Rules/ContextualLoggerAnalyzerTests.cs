@@ -37,6 +37,17 @@ public sealed class ContextualLoggerAnalyzerTests
     }
 
     [Fact]
+    public Task File_local_lookalike_is_ignored() => AnalyzerTestHost.VerifyAsync(
+        /*lang=csharp*/ """
+                        namespace Microsoft.Extensions.Logging;
+                        file interface ILogger<T> { }
+                        file class Other { }
+                        file class Consumer { public Consumer(ILogger<Other> logger) { } }
+                        """,
+        references: NuGetPackageResolver.GetReferences(),
+        requireSuccessfulCompilation: true);
+
+    [Fact]
     public Task Mel_wrong_type()
     {
         return AnalyzerTestHost.VerifyAsync( /*lang=csharp*/ """

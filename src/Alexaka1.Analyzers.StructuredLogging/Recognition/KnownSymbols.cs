@@ -196,6 +196,12 @@ internal sealed class KnownSymbols
         {
             foreach (var candidate in containing.GetTypeMembers(name, arity))
             {
+                // Only its own file can use a `file` type, so it never stands for the library.
+                if (candidate.IsFileLocal)
+                {
+                    continue;
+                }
+
                 if (_count == 0)
                 {
                     _symbol = candidate;

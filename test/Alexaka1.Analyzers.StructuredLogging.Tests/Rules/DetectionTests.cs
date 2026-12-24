@@ -53,6 +53,18 @@ public sealed class DetectionTests
     public Task NLog_holes_without_values_are_text() => VerifyStatementAsync("""nlog.Info("Use {user_id} or {0}");""");
 
     [Theory]
+    [InlineData("""logger.ConditionalDebug(ex, "Order {|AASL0009:{orderId}|} failed", id);""")]
+    [InlineData("""logger.ConditionalDebug(ex, "Order {|AASL0009:{orderId}|} failed", 1);""")]
+    [InlineData("""logger.ConditionalTrace("Order {|AASL0009:{orderId}|} failed", values);""")]
+    public Task NLog_extension_calls_with_a_value_are_checked(string statement) => AnalyzerTestHost.VerifyAsync(
+        $$"""
+          using System;
+          using NLog;
+          class C { void M(ILogger logger, Exception ex, int id, object[] values) { {{statement}} } }
+          """,
+        requireSuccessfulCompilation: true);
+
+    [Theory]
     [InlineData("""mel.BeginScope({|AASL0007:$"Order {id}"|});""")]
     [InlineData("""mel.BeginScope({|AASL0007:"Order " + id|});""")]
     [InlineData("""mel.BeginScope("Order");""")]

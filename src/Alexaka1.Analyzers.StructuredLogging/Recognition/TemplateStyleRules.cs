@@ -225,7 +225,7 @@ internal static class TemplateStyleRules
         IReadOnlyList<ExpressionSyntax?>? argumentExpressions,
         bool uniquifyDuplicates)
     {
-        if (!HasDuplicateNames(named))
+        if (named.Length <= 1)
         {
             return;
         }
