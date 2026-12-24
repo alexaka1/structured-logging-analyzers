@@ -128,7 +128,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
 
         if (HasEarlierExceptionArgument(
                 arguments,
-                template.Value.Parameter,
+                template.Parameter,
                 exceptionArgument,
                 known))
         {
@@ -141,16 +141,16 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        var argumentIndex = PropertyArgumentMapper.IndexOfArgument(arguments, template.Value, exceptionArgument);
+        var argumentIndex = PropertyArgumentMapper.IndexOfArgument(arguments, template, exceptionArgument);
         if (!CanSafelyRewriteTemplate(
                 root,
                 model,
-                template.Value.Expression,
+                template.Expression,
                 classifier.GetDialect(method),
                 LoggingInvocationClassifier.IsNLogType(method.ContainingType),
                 classifier.IsZLogger(method),
                 valueCount: arguments.FindAll(a =>
-                    a.Ordinal > template.Value.Ordinal && PropertyArgumentMapper.IsTemplateValue(a.Parameter)).Count,
+                    a.Ordinal > template.Ordinal && PropertyArgumentMapper.IsTemplateValue(a.Parameter)).Count,
                 argumentIndex,
                 cancellationToken,
                 out var allowsPlainMessageOverload))
@@ -161,14 +161,14 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         if (CrossesConflictingLocalAccess(
                 model,
                 invocation,
-                template.Value.Argument,
+                template.Argument,
                 exceptionArgument,
                 known))
         {
             return null;
         }
 
-        var moved = MoveException(invocation, template.Value.Argument, exceptionArgument);
+        var moved = MoveException(invocation, template.Argument, exceptionArgument);
         if (moved is null ||
             RewrittenInvocation.Bind(model, invocation, moved, cancellationToken) is not { } bound ||
             bound.ReplacesParamsArray(cancellationToken))
@@ -192,7 +192,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         if (!KeepsParameters(
                 invocation,
                 arguments,
-                template.Value,
+                template,
                 exceptionArgument,
                 bound,
                 boundTemplateName ?? templateParameterName,
@@ -202,7 +202,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        return new FixCandidate(invocation, template.Value, argumentIndex, moved);
+        return new FixCandidate(invocation, template, argumentIndex, moved);
     }
 
     private static async Task<Document> RemoveHoleAsync(
@@ -249,7 +249,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             templateParameterName,
             cancellationToken);
         if (template is null ||
-            !LiteralSpanMapper.TryMap(model, template.Value.Expression, cancellationToken, out var map))
+            !LiteralSpanMapper.TryMap(model, template.Expression, cancellationToken, out var map))
         {
             return document;
         }
@@ -867,7 +867,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         static IEnumerable<(string?, bool, string)> LaterArguments(
             List<BoundTemplateArgument> arguments, ArgumentSyntax template)
         {
-            var ordinal = arguments.Find(argument => argument.Argument == template).Ordinal;
+            var ordinal = arguments.Find(argument => argument.Argument == template)?.Ordinal ?? 0;
             return arguments.Where(argument => argument.Ordinal > ordinal)
                 .OrderBy(argument => argument.Ordinal)
                 .Select(argument => (

@@ -5,13 +5,13 @@ using Alexaka1.Analyzers.StructuredLogging.Classification;
 
 namespace Alexaka1.Analyzers.StructuredLogging.Configuration;
 
-internal readonly struct AnalyzerSettings
+internal sealed class AnalyzerSettings
 {
-    public const string NamingOptionName = "property_naming";
-    public const string IgnoredRegexOptionName = "ignored_properties_regex";
-
-    public const string NamingKey = "dotnet_code_quality." + DiagnosticIds.Prefix + "." + NamingOptionName;
-    public const string IgnoredRegexKey = "dotnet_code_quality." + DiagnosticIds.Prefix + "." + IgnoredRegexOptionName;
+    private const string Prefix = "dotnet_code_quality." + DiagnosticIds.Prefix;
+    private const string Template = "dotnet_code_quality." + DiagnosticIds.InconsistentTemplatePropertyNaming;
+    private const string Context = "dotnet_code_quality." + DiagnosticIds.InconsistentContextPropertyNaming;
+    private const string Naming = ".property_naming";
+    private const string Ignored = ".ignored_properties_regex";
 
     private readonly PropertyNamingStyle? _prefixNaming;
     private readonly PropertyNamingStyle? _templateNaming;
@@ -40,12 +40,12 @@ internal readonly struct AnalyzerSettings
     {
         var options = provider.GetOptions(tree);
         return new AnalyzerSettings(
-            TryGetNaming(options, DiagnosticIds.Prefix),
-            TryGetNaming(options, DiagnosticIds.InconsistentTemplatePropertyNaming),
-            TryGetNaming(options, DiagnosticIds.InconsistentContextPropertyNaming),
-            TryGetIgnored(options, DiagnosticIds.Prefix),
-            TryGetIgnored(options, DiagnosticIds.InconsistentTemplatePropertyNaming),
-            TryGetIgnored(options, DiagnosticIds.InconsistentContextPropertyNaming));
+            ParseNaming(Read(options, Prefix + Naming)),
+            ParseNaming(Read(options, Template + Naming)),
+            ParseNaming(Read(options, Context + Naming)),
+            Read(options, Prefix + Ignored),
+            Read(options, Template + Ignored),
+            Read(options, Context + Ignored));
     }
 
     public PropertyNamingStyle GetNaming(string diagnosticId)
@@ -78,46 +78,12 @@ internal readonly struct AnalyzerSettings
                prefixMatch;
     }
 
-    private static PropertyNamingStyle? TryGetNaming(AnalyzerConfigOptions options, string scope)
+    private static string? Read(AnalyzerConfigOptions options, string key) =>
+        options.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) ? value : null;
+
+    private static PropertyNamingStyle? ParseNaming(string? value)
     {
-        if (TryGetScoped(options, scope, NamingOptionName, out var value))
-        {
-            return ParseNaming(value);
-        }
-
-        return null;
-    }
-
-    private static string? TryGetIgnored(AnalyzerConfigOptions options, string scope)
-    {
-        if (TryGetScoped(options, scope, IgnoredRegexOptionName, out var value))
-        {
-            return value;
-        }
-
-        return null;
-    }
-
-    private static bool TryGetScoped(
-        AnalyzerConfigOptions options,
-        string scope,
-        string optionName,
-        out string value)
-    {
-        if (options.TryGetValue("dotnet_code_quality." + scope + "." + optionName, out var raw) &&
-            !string.IsNullOrWhiteSpace(raw))
-        {
-            value = raw;
-            return true;
-        }
-
-        value = null!;
-        return false;
-    }
-
-    private static PropertyNamingStyle? ParseNaming(string value)
-    {
-        switch (value.Trim().ToLowerInvariant())
+        switch (value?.Trim().ToLowerInvariant())
         {
             case "pascal_case":
             case "pascalcase":

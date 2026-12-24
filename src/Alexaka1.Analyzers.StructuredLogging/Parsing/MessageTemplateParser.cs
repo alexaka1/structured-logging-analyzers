@@ -192,15 +192,14 @@ internal static class MessageTemplateParser
         }
 
         var name = template.Substring(nameStart, nameLength);
-        var raw = template.Substring(open, next - open);
         var alignment = alignmentLength > 0 ? template.Substring(alignmentStart, alignmentLength) : null;
         var format = formatLength > 0 ? template.Substring(formatStart, formatLength) : null;
         var positional = allAsciiDigits &&
                          int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out _);
         hole = new PropertyHole(
             name,
-            raw,
             open,
+            length: next - open,
             nameStart,
             nameLength,
             destructuring,

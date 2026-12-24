@@ -33,6 +33,7 @@ public sealed class PackageAndPerformanceTests
     private static readonly TimeSpan MaxFastWarmAnalyzerExecution = TimeSpan.FromMilliseconds(100);
     private const long UnrelatedAllocationDeltaLimitBytes = 16 * 1024 * 1024;
     private const long LoggingAllocationDeltaLimitBytes = 8 * 1024 * 1024;
+    private const long VariableLoggingAllocationDeltaLimitBytes = 15 * 1024 * 1024;
     private const long AttributedMethodsAllocationDeltaLimitBytes = 32 * 1024 * 1024;
     private const long GenericConstructorsAllocationDeltaLimitBytes = 80 * 1024 * 1024;
     private readonly ITestOutputHelper _output;
@@ -700,6 +701,19 @@ public sealed class PackageAndPerformanceTests
         Assert.Empty(AaslDiagnostics(outcome.Diagnostics));
     }
 
+    // `LogInformation("{Id}", id)` needs to know whether `id` is the params array. Asking IOperation
+    // builds the operation tree of the whole method body, so the surrounding code matters here.
+    [Fact]
+    public async Task Analyzer_handles_logging_calls_with_a_single_variable()
+    {
+        var outcome = await RunPerformanceGateAsync(
+            "single-variable logging",
+            CreateVariableLoggingSource(500),
+            VariableLoggingAllocationDeltaLimitBytes,
+            TestContext.Current.CancellationToken);
+        Assert.Empty(AaslDiagnostics(outcome.Diagnostics));
+    }
+
     [Fact]
     public async Task Analyzer_handles_many_logger_message_constants()
     {
@@ -1077,6 +1091,27 @@ public sealed class PackageAndPerformanceTests
         }
 
         builder.AppendLine("}}");
+        return builder.ToString();
+    }
+
+    private static string CreateVariableLoggingSource(int methodCount)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("using Microsoft.Extensions.Logging;");
+        builder.AppendLine("public static class Program {");
+        for (var i = 0; i < methodCount; i++)
+        {
+            builder.AppendLine($$"""
+                                 public static int Run{{i}}(ILogger logger, int id, string text) {
+                                     var total = id;
+                                     foreach (var part in text.Split(',')) { total += part.Trim().Length * 2 + id; }
+                                     logger.LogInformation("Order {OrderId}", id);
+                                     return string.IsNullOrEmpty(text) ? total : total + text.IndexOf(';') + id;
+                                 }
+                                 """);
+        }
+
+        builder.AppendLine("}");
         return builder.ToString();
     }
 

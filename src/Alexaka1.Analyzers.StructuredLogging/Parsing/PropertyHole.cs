@@ -4,8 +4,8 @@ internal readonly struct PropertyHole
 {
     public PropertyHole(
         string propertyName,
-        string rawText,
         int startIndex,
+        int length,
         int nameStartIndex,
         int nameLength,
         DestructuringKind destructuring,
@@ -15,9 +15,8 @@ internal readonly struct PropertyHole
         bool bindsArgument)
     {
         PropertyName = propertyName;
-        RawText = rawText;
         StartIndex = startIndex;
-        Length = rawText.Length;
+        Length = length;
         NameStartIndex = nameStartIndex;
         NameLength = nameLength;
         Destructuring = destructuring;
@@ -28,8 +27,6 @@ internal readonly struct PropertyHole
     }
 
     public string PropertyName { get; }
-
-    public string RawText { get; }
 
     public int StartIndex { get; }
 

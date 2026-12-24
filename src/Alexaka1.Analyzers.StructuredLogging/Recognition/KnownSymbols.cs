@@ -78,36 +78,38 @@ internal sealed class KnownSymbols
         SymbolMatch nlogLoggers = default;
         SymbolMatch zloggerExtensions = default;
 
-        ScanAssembly(
-            compilation.Assembly,
-            ref genericLoggers,
-            ref loggers,
-            ref loggerExtensions,
-            ref loggerMessages,
-            ref logLevels,
-            ref loggerMessageAttributes,
-            ref serilogLoggers,
-            ref serilogAttributes,
-            ref nlogAttributes,
-            ref nlogLoggers,
-            ref zloggerExtensions);
-
-        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+        foreach (var root in GetRootNamespaces(compilation))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ScanAssembly(
-                assembly,
-                ref genericLoggers,
-                ref loggers,
-                ref loggerExtensions,
-                ref loggerMessages,
-                ref logLevels,
-                ref loggerMessageAttributes,
-                ref serilogLoggers,
-                ref serilogAttributes,
-                ref nlogAttributes,
-                ref nlogLoggers,
-                ref zloggerExtensions);
+            if (Find(Find(Find(root, "Microsoft"), "Extensions"), "Logging") is { } microsoft)
+            {
+                genericLoggers.Add(microsoft, "ILogger", arity: 1);
+                loggers.Add(microsoft, "ILogger");
+                loggerExtensions.Add(microsoft, "LoggerExtensions");
+                loggerMessages.Add(microsoft, "LoggerMessage");
+                logLevels.Add(microsoft, "LogLevel");
+                loggerMessageAttributes.Add(microsoft, "LoggerMessageAttribute");
+            }
+
+            if (Find(root, "Serilog") is { } serilog)
+            {
+                serilogLoggers.Add(serilog, "ILogger");
+                if (Find(serilog, "Core") is { } core)
+                {
+                    serilogAttributes.Add(core, "MessageTemplateFormatMethodAttribute");
+                }
+            }
+
+            if (Find(root, "NLog") is { } nlog)
+            {
+                nlogLoggers.Add(nlog, "ILogger");
+                nlogAttributes.Add(nlog, "MessageTemplateFormatMethodAttribute");
+            }
+
+            if (Find(root, "ZLogger") is { } zlogger)
+            {
+                zloggerExtensions.Add(zlogger, "ZLoggerExtensions");
+            }
         }
 
         var hasMicrosoftLogging =
@@ -142,49 +144,43 @@ internal sealed class KnownSymbols
             genericLoggers.HasAny);
     }
 
-    private static void ScanAssembly(
-        IAssemblySymbol assembly,
-        ref SymbolMatch genericLoggers,
-        ref SymbolMatch loggers,
-        ref SymbolMatch loggerExtensions,
-        ref SymbolMatch loggerMessages,
-        ref SymbolMatch logLevels,
-        ref SymbolMatch loggerMessageAttributes,
-        ref SymbolMatch serilogLoggers,
-        ref SymbolMatch serilogAttributes,
-        ref SymbolMatch nlogAttributes,
-        ref SymbolMatch nlogLoggers,
-        ref SymbolMatch zloggerExtensions)
+    /// <summary>
+    /// The binder resolves names through the same merged namespaces, so these lookups reuse its work.
+    /// <c>IAssemblySymbol.NamespaceNames</c> would enumerate every type of every reference instead.
+    /// </summary>
+    private static IEnumerable<INamespaceSymbol> GetRootNamespaces(Compilation compilation)
     {
-        var namespaces = assembly.NamespaceNames;
-        if (namespaces.Contains("Logging"))
+        yield return compilation.GlobalNamespace;
+
+        // The merged namespace leaves out references that only an `extern alias` can reach.
+        foreach (var reference in compilation.References)
         {
-            genericLoggers.Add(assembly.GetTypeByMetadataName("Microsoft.Extensions.Logging.ILogger`1"));
-            loggers.Add(assembly.GetTypeByMetadataName("Microsoft.Extensions.Logging.ILogger"));
-            loggerExtensions.Add(assembly.GetTypeByMetadataName("Microsoft.Extensions.Logging.LoggerExtensions"));
-            loggerMessages.Add(assembly.GetTypeByMetadataName("Microsoft.Extensions.Logging.LoggerMessage"));
-            logLevels.Add(assembly.GetTypeByMetadataName("Microsoft.Extensions.Logging.LogLevel"));
-            loggerMessageAttributes.Add(
-                assembly.GetTypeByMetadataName("Microsoft.Extensions.Logging.LoggerMessageAttribute"));
+            var aliases = reference.Properties.Aliases;
+            if (!aliases.IsDefaultOrEmpty && !aliases.Contains(MetadataReferenceProperties.GlobalAlias) &&
+                compilation.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol assembly)
+            {
+                yield return assembly.GlobalNamespace;
+            }
+        }
+    }
+
+    private static INamespaceSymbol? Find(INamespaceSymbol? parent, string name)
+    {
+        if (parent is null)
+        {
+            return null;
         }
 
-        if (namespaces.Contains("Serilog"))
+        // The overload on INamespaceSymbol is an iterator.
+        foreach (var member in ((INamespaceOrTypeSymbol)parent).GetMembers(name))
         {
-            serilogLoggers.Add(assembly.GetTypeByMetadataName("Serilog.ILogger"));
-            serilogAttributes.Add(
-                assembly.GetTypeByMetadataName("Serilog.Core.MessageTemplateFormatMethodAttribute"));
+            if (member is INamespaceSymbol found)
+            {
+                return found;
+            }
         }
 
-        if (namespaces.Contains("NLog"))
-        {
-            nlogLoggers.Add(assembly.GetTypeByMetadataName("NLog.ILogger"));
-            nlogAttributes.Add(assembly.GetTypeByMetadataName("NLog.MessageTemplateFormatMethodAttribute"));
-        }
-
-        if (namespaces.Contains("ZLogger"))
-        {
-            zloggerExtensions.Add(assembly.GetTypeByMetadataName("ZLogger.ZLoggerExtensions"));
-        }
+        return null;
     }
 
     private struct SymbolMatch
@@ -196,21 +192,19 @@ internal sealed class KnownSymbols
 
         public INamedTypeSymbol? Unambiguous => _count == 1 ? _symbol : null;
 
-        public void Add(INamedTypeSymbol? candidate)
+        public void Add(INamespaceSymbol containing, string name, int arity = 0)
         {
-            if (candidate is null)
+            foreach (var candidate in containing.GetTypeMembers(name, arity))
             {
-                return;
-            }
-
-            if (_count == 0)
-            {
-                _symbol = candidate;
-                _count = 1;
-            }
-            else if (!SymbolEqualityComparer.Default.Equals(_symbol, candidate))
-            {
-                _count++;
+                if (_count == 0)
+                {
+                    _symbol = candidate;
+                    _count = 1;
+                }
+                else if (!SymbolEqualityComparer.Default.Equals(_symbol, candidate))
+                {
+                    _count++;
+                }
             }
         }
     }

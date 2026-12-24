@@ -125,7 +125,10 @@ internal sealed class UsingAliasCache
 
 internal static class SyntaxFilters
 {
-    public static bool CouldBeGenericLoggerParameter(TypeSyntax type, ImmutableHashSet<string> aliases)
+    public static bool CouldBeGenericLoggerParameter(
+        TypeSyntax type,
+        UsingAliasCache usingAliases,
+        CancellationToken cancellationToken)
     {
         while (type is NullableTypeSyntax nullable)
         {
@@ -144,7 +147,8 @@ internal static class SyntaxFilters
                 return generic.TypeArgumentList.Arguments.Count == 1 &&
                        generic.Identifier.ValueText == "ILogger";
             case IdentifierNameSyntax identifier:
-                return aliases.Count > 0 && aliases.Contains(identifier.Identifier.ValueText);
+                return usingAliases.GetAliases(type.SyntaxTree, cancellationToken)
+                    .Contains(identifier.Identifier.ValueText);
             default:
                 return false;
         }
@@ -152,7 +156,8 @@ internal static class SyntaxFilters
 
     public static bool HasPotentialLoggerMessageAttribute(
         SyntaxList<AttributeListSyntax> attributeLists,
-        ImmutableHashSet<string> aliases)
+        UsingAliasCache usingAliases,
+        CancellationToken cancellationToken)
     {
         for (var i = 0; i < attributeLists.Count; i++)
         {
@@ -179,9 +184,13 @@ internal static class SyntaxFilters
                     return true;
                 }
 
-                if (nameSyntax is IdentifierNameSyntax &&
-                    aliases.Count > 0 &&
-                    (aliases.Contains(text) || aliases.Contains(text + "Attribute")))
+                if (nameSyntax is not IdentifierNameSyntax)
+                {
+                    continue;
+                }
+
+                var aliases = usingAliases.GetAliases(nameSyntax.SyntaxTree, cancellationToken);
+                if (aliases.Count > 0 && (aliases.Contains(text) || aliases.Contains(text + "Attribute")))
                 {
                     return true;
                 }
@@ -191,19 +200,26 @@ internal static class SyntaxFilters
         return false;
     }
 
-    public static bool CouldBeLoggingInvocation(
-        InvocationExpressionSyntax invocation,
-        TypeArgumentListSyntax? typeArguments)
-    {
-        if (invocation.ArgumentList.Arguments.Count > 0)
-        {
-            return true;
-        }
-
-        return typeArguments is
+    public static bool CouldBeLoggingInvocation(InvocationExpressionSyntax invocation) =>
+        invocation.ArgumentList.Arguments.Count > 0 ||
+        GetTypeArgumentList(invocation) is
         {
             Arguments.Count: 1, Parent: GenericNameSyntax { Identifier.ValueText: "ForContext" }
         };
+
+    public static TypeArgumentListSyntax? GetTypeArgumentList(InvocationExpressionSyntax invocation)
+    {
+        switch (invocation.Expression)
+        {
+            case GenericNameSyntax generic:
+                return generic.TypeArgumentList;
+            case MemberAccessExpressionSyntax { Name: GenericNameSyntax genericName }:
+                return genericName.TypeArgumentList;
+            case MemberBindingExpressionSyntax { Name: GenericNameSyntax genericName }:
+                return genericName.TypeArgumentList;
+            default:
+                return null;
+        }
     }
 
     public static bool IsSimpleLiteralThatCannotBeExceptionOrComplex(ExpressionSyntax expression) =>
