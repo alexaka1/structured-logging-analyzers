@@ -43,10 +43,10 @@ internal static class TemplateArgumentResolver
             out _);
     }
 
-    /// <param name="isResolved">
-    /// True when overload resolution chose <paramref name="method" />. Its bound conversions then replace the
-    /// much slower <c>GetOperation</c>.
-    /// </param>
+    /// <remarks>
+    /// Pass <c>isResolved: true</c> when overload resolution chose the method. Its bound conversions then replace
+    /// the much slower <c>GetOperation</c>.
+    /// </remarks>
     public static BoundTemplateArgument? FindTemplate(
         SemanticModel model,
         InvocationExpressionSyntax invocation,
