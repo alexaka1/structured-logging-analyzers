@@ -295,13 +295,29 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             separators.Add(separator);
         }
 
-        var moved = RelocateExceptionArgument(original, exceptionIndex, exceptionArgument);
+        var beforeTemplate = templateIndex == 0
+            ? invocation.ArgumentList.OpenParenToken
+            : separators[templateIndex - 1];
+        var templateLineBreak = FindLineBreak(beforeTemplate.TrailingTrivia);
+        var indentation = templateLineBreak is null
+            ? null
+            : FindTrivia(templateArgument.GetLeadingTrivia(), SyntaxKind.WhitespaceTrivia);
+
+        // The argument before the exception now ends the line that the exception ended.
+        if (FindLineBreak(exceptionArgument.GetTrailingTrivia()) is { } exceptionLineBreak &&
+            FindLineBreak(nodes[exceptionIndex - 1].GetTrailingTrivia()) is null)
+        {
+            nodes[exceptionIndex - 1] = nodes[exceptionIndex - 1].WithTrailingTrivia(
+                nodes[exceptionIndex - 1].GetTrailingTrivia().Add(exceptionLineBreak));
+        }
+
+        var moved = RelocateExceptionArgument(original, exceptionIndex, exceptionArgument, indentation);
         nodes.RemoveAt(exceptionIndex);
         separators.RemoveAt(exceptionIndex - 1);
         nodes.Insert(templateIndex, moved);
         separators.Insert(
             templateIndex,
-            SyntaxFactory.Token(SyntaxKind.CommaToken).WithTrailingTrivia(SyntaxFactory.Space));
+            SyntaxFactory.Token(SyntaxKind.CommaToken).WithTrailingTrivia(templateLineBreak ?? SyntaxFactory.Space));
 
         return invocation.WithArgumentList(
             invocation.ArgumentList.WithArguments(SyntaxFactory.SeparatedList(nodes, separators)));
@@ -310,7 +326,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
     private static ArgumentSyntax RelocateExceptionArgument(
         SeparatedSyntaxList<ArgumentSyntax> original,
         int exceptionIndex,
-        ArgumentSyntax exceptionArgument)
+        ArgumentSyntax exceptionArgument,
+        SyntaxTrivia? indentation)
     {
         var leading = new List<SyntaxTrivia>();
         var separator = original.GetSeparator(exceptionIndex - 1);
@@ -328,7 +345,20 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         var trailing = new List<SyntaxTrivia>();
         AppendCommentTrivia(trailing, exceptionArgument.GetTrailingTrivia());
         PromoteSingleLineComments(trailing, leading);
+
+        // The exception takes the template's place on the line, not its own old indentation.
+        var firstComment = leading.FindIndex(IsComment);
+        leading.RemoveRange(0, firstComment < 0 ? leading.Count : firstComment);
         EnsureLeadingCommentSpacing(leading);
+        if (indentation is { } whitespace)
+        {
+            leading.Insert(0, whitespace);
+            if (leading[leading.Count - 1].IsKind(SyntaxKind.EndOfLineTrivia))
+            {
+                leading.Add(whitespace);
+            }
+        }
+
         if (trailing.Count > 0)
         {
             trailing.Insert(0, SyntaxFactory.Space);
@@ -337,6 +367,22 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         return exceptionArgument.WithNameColon(null)
             .WithLeadingTrivia(SyntaxFactory.TriviaList(leading))
             .WithTrailingTrivia(SyntaxFactory.TriviaList(trailing));
+    }
+
+    private static SyntaxTrivia? FindLineBreak(SyntaxTriviaList trivia) =>
+        FindTrivia(trivia, SyntaxKind.EndOfLineTrivia);
+
+    private static SyntaxTrivia? FindTrivia(SyntaxTriviaList trivia, SyntaxKind kind)
+    {
+        foreach (var item in trivia)
+        {
+            if (item.IsKind(kind))
+            {
+                return item;
+            }
+        }
+
+        return null;
     }
 
     private static void AppendCommentTrivia(List<SyntaxTrivia> comments, SyntaxTriviaList trivia)

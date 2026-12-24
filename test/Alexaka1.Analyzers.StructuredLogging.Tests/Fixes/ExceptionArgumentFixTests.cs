@@ -273,7 +273,8 @@ public sealed class ExceptionArgumentFixTests
                                 void M(ILogger logger, Exception ex)
                                 {
                                     logger.LogError(// keep
-                            ex, "Failed {Op}", "save"        );
+                            ex, "Failed {Op}", "save"
+                                    );
                                 }
                             }
                             """,
@@ -287,13 +288,13 @@ public sealed class ExceptionArgumentFixTests
         "/// keep\n            ex, \"Failed {Op}\", \"save\"")]
     [InlineData(
         "\"Failed {Op} {Error}\", \"save\",\n            /// keep\n            {|AASL0005:ex|}",
-        "            /// keep\n            ex, \"Failed {Op}\", \"save\"")]
+        "/// keep\n            ex, \"Failed {Op}\", \"save\"")]
     [InlineData(
         "\"Failed {Op} {Error}\", \"save\", /** keep */ {|AASL0005:ex|}",
         "/** keep */ ex, \"Failed {Op}\", \"save\"")]
     [InlineData(
         "\"Failed {Op} {Error}\", \"save\", {|AASL0005:ex|}\n            /// keep\n            ",
-        "ex, \"Failed {Op}\", \"save\"            /// keep\n            ")]
+        "ex, \"Failed {Op}\", \"save\"\n            /// keep\n            ")]
     [InlineData(
         "\"Failed {Op} {Error}\", \"save\", {|AASL0005:ex|} /** keep */",
         "ex, \"Failed {Op}\", \"save\"/** keep */")]
@@ -372,6 +373,65 @@ public sealed class ExceptionArgumentFixTests
                   void M(Logger logger, Exception ex)
                   {
                       logger.Error({{arguments}});
+                  }
+              }
+              """;
+    }
+
+    [Theory]
+    [InlineData(
+        "\n            \"Failed {Op} {Error}\",\n            \"save\",\n            {|AASL0005:ex|}",
+        "\n            ex,\n            \"Failed {Op}\",\n            \"save\"")]
+    [InlineData(
+        "\n            \"Failed {Op} {Error}\",\n            \"save\",\n            {|AASL0005:ex|}\n        ",
+        "\n            ex,\n            \"Failed {Op}\",\n            \"save\"\n        ")]
+    [InlineData(
+        "\n            1,\n            \"Failed {Op} {Error}\",\n            \"save\",\n            {|AASL0005:ex|}",
+        "\n            1,\n            ex,\n            \"Failed {Op}\",\n            \"save\"")]
+    [InlineData(
+        "\n            \"Failed {Error}\",\n            {|AASL0005:ex|}\n        ",
+        "\n            ex,\n            \"Failed\"\n        ")]
+    [InlineData(
+        "\"Failed {Op} {Error}\",\n            \"save\",\n            {|AASL0005:ex|}",
+        "ex, \"Failed {Op}\",\n            \"save\"")]
+    [InlineData(
+        "\"Failed {Op} {Error}\", \"save\",\n            {|AASL0005:ex|}",
+        "ex, \"Failed {Op}\", \"save\"")]
+    [InlineData(
+        "\n            \"Failed {Op} {Error}\",\n            \"save\", {|AASL0005:ex|}",
+        "\n            ex,\n            \"Failed {Op}\",\n            \"save\"")]
+    [InlineData(
+        "\n            \"Failed {Op} {Error}\",\n            \"save\",\n            // keep\n            {|AASL0005:ex|}",
+        "\n            // keep\n            ex,\n            \"Failed {Op}\",\n            \"save\"")]
+    [InlineData(
+        "\n            \"Failed {Op} {Error}\",\n            \"save\", // keep\n            {|AASL0005:ex|}",
+        "\n            // keep\n            ex,\n            \"Failed {Op}\",\n            \"save\"")]
+    [InlineData(
+        "\n            \"Failed {Op} {Error}\",\n            \"save\",\n            {|AASL0005:ex|} // keep\n        ",
+        "\n            // keep\n            ex,\n            \"Failed {Op}\",\n            \"save\"\n        ")]
+    [InlineData(
+        "\n            \"Failed {Op} {Error}\",\n            \"save\",\n            {|AASL0005:ex|} /* keep */\n        ",
+        "\n            ex /* keep */,\n            \"Failed {Op}\",\n            \"save\"\n        ")]
+    [InlineData(
+        "\n            // template\n            \"Failed {Op} {Error}\",\n            \"save\",\n            {|AASL0005:ex|}",
+        "\n            ex,\n            // template\n            \"Failed {Op}\",\n            \"save\"")]
+    public Task AASL0005_keeps_the_line_layout(string arguments, string fixedArguments)
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            Source(arguments),
+            Source(fixedArguments),
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+
+        static string Source(string arguments) =>
+            $$"""
+              using System;
+              using Microsoft.Extensions.Logging;
+              class C
+              {
+                  void M(ILogger logger, Exception ex)
+                  {
+                      logger.LogError({{arguments}});
                   }
               }
               """;
