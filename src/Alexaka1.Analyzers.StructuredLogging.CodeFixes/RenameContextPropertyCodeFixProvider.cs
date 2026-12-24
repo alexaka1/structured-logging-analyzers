@@ -27,7 +27,7 @@ public sealed class RenameContextPropertyCodeFixProvider : CodeFixProvider
         {
             if (!diagnostic.Properties.TryGetValue(FixProperties.SuggestedName, out var suggested) ||
                 string.IsNullOrEmpty(suggested) ||
-                FindNameLiteral(root, diagnostic) is null)
+                FindNameLiteral(root, diagnostic) is not { } literal)
             {
                 continue;
             }
@@ -35,7 +35,7 @@ public sealed class RenameContextPropertyCodeFixProvider : CodeFixProvider
             context.RegisterCodeFix(
                 CodeAction.Create(
                     $"Rename property to '{suggested}'",
-                    ct => ApplyAsync(context.Document, root, diagnostic, suggested!, ct),
+                    ct => ApplyAsync(context.Document, root, literal, suggested!, ct),
                     nameof(RenameContextPropertyCodeFixProvider)),
                 diagnostic);
         }
@@ -44,17 +44,11 @@ public sealed class RenameContextPropertyCodeFixProvider : CodeFixProvider
     private static Task<Document> ApplyAsync(
         Document document,
         SyntaxNode root,
-        Diagnostic diagnostic,
+        LiteralExpressionSyntax literal,
         string suggested,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var literal = FindNameLiteral(root, diagnostic);
-        if (literal is null)
-        {
-            return Task.FromResult(document);
-        }
-
         var replacement = literal.WithToken(SyntaxFactory.Literal(suggested).WithTriviaFrom(literal.Token));
         var updated = root.ReplaceNode(literal, replacement);
         return Task.FromResult(document.WithSyntaxRoot(updated));

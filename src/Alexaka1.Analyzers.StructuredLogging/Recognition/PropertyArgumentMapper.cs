@@ -16,7 +16,6 @@ internal static class PropertyArgumentMapper
         if (holes.Length == 1 &&
             holes[0].BindsArgument &&
             arguments.Count == 2 &&
-            arguments[0].Ordinal == template.Ordinal &&
             arguments[1].Ordinal > template.Ordinal &&
             IsTemplateValue(arguments[1].Parameter) &&
             !(arguments[1].Parameter.IsParams && !arguments[1].ExpandedParamsElement))
@@ -133,11 +132,11 @@ internal static class PropertyArgumentMapper
             var elements = GetArrayElements(later[0].Expression);
             if (elements.Count > 0)
             {
-                return holeIndex >= 0 && holeIndex < elements.Count ? elements[holeIndex] : null;
+                return holeIndex < elements.Count ? elements[holeIndex] : null;
             }
         }
 
-        if (holeIndex < 0 || holeIndex >= later.Count)
+        if (holeIndex >= later.Count)
         {
             return null;
         }

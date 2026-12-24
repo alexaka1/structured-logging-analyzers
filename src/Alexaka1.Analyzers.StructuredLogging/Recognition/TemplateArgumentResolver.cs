@@ -62,8 +62,7 @@ internal static class TemplateArgumentResolver
         CancellationToken cancellationToken,
         out List<BoundTemplateArgument> arguments)
     {
-        var parameter = FindParameter(method, templateParameterName);
-        if (parameter is null)
+        if (FindParameter(method, templateParameterName) is null)
         {
             arguments = new List<BoundTemplateArgument>(0);
             return null;
@@ -72,8 +71,7 @@ internal static class TemplateArgumentResolver
         arguments = MapArguments(model, invocation, method, cancellationToken);
         foreach (var mapped in arguments)
         {
-            if (SymbolEqualityComparer.Default.Equals(mapped.Parameter, parameter) ||
-                mapped.Parameter.Name == templateParameterName)
+            if (mapped.Parameter.Name == templateParameterName)
             {
                 return mapped;
             }
@@ -132,7 +130,12 @@ internal static class TemplateArgumentResolver
                 return results;
             }
 
-            if (arguments.Count != parameters.Length)
+            if (arguments.Count != parameters.Length ||
+                // Exactly one positional argument at the params position:
+                // non-null primitives/strings/anonymous objects cannot convert implicitly to an array params parameter.
+                (lastParam.Type.TypeKind == TypeKind.Array &&
+                 (SyntaxFilters.IsNonNullSimpleLiteral(arguments[parameters.Length - 1].Expression) ||
+                  arguments[parameters.Length - 1].Expression is AnonymousObjectCreationExpressionSyntax)))
             {
                 var fixedCount = Math.Min(arguments.Count, parameters.Length - 1);
                 for (var i = 0; i < fixedCount; i++)
@@ -154,31 +157,6 @@ internal static class TemplateArgumentResolver
                         expandedParamsElement: true));
                 }
 
-                return results;
-            }
-
-            // Exactly one positional argument at the params position:
-            // non-null primitives/strings/anonymous objects cannot convert implicitly to an array params parameter.
-            var lastArgument = arguments[parameters.Length - 1];
-            if (lastParam.Type.TypeKind == TypeKind.Array &&
-                (SyntaxFilters.IsNonNullSimpleLiteral(lastArgument.Expression) ||
-                 lastArgument.Expression is AnonymousObjectCreationExpressionSyntax))
-            {
-                for (var i = 0; i < parameters.Length - 1; i++)
-                {
-                    results.Add(new BoundTemplateArgument(
-                        parameters[i],
-                        arguments[i],
-                        arguments[i].Expression,
-                        parameters[i].Ordinal));
-                }
-
-                results.Add(new BoundTemplateArgument(
-                    lastParam,
-                    lastArgument,
-                    lastArgument.Expression,
-                    lastParam.Ordinal,
-                    expandedParamsElement: true));
                 return results;
             }
         }
@@ -255,7 +233,6 @@ internal static class TemplateArgumentResolver
 
                 if (parameter != null &&
                     parameter.IsParams &&
-                    results.Count >= parameter.Ordinal &&
                     !IsExplicitParamsArrayArgument(model, argument.Expression, parameter, cancellationToken))
                 {
                     // A positional argument after the fixed parameters belongs
@@ -295,8 +272,7 @@ internal static class TemplateArgumentResolver
     {
         var sourceType = model.GetTypeInfo(expression, cancellationToken).Type;
         return sourceType is not null &&
-               model.Compilation is CSharpCompilation compilation &&
-               compilation.ClassifyConversion(sourceType, parameter.Type).IsImplicit;
+               model.Compilation.ClassifyConversion(sourceType, parameter.Type).IsImplicit;
     }
 
     private static void AddImplicitParamsElements(

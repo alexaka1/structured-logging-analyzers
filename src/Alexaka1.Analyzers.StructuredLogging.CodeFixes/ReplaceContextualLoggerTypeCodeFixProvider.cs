@@ -131,10 +131,7 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        var invocation = node as InvocationExpressionSyntax ?? node.FirstAncestorOrSelf<InvocationExpressionSyntax>();
-        if (invocation is not null &&
-            span.Start >= invocation.SpanStart &&
-            span.End <= invocation.Span.End &&
+        if (node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is { } invocation &&
             IsForContextInvocation(invocation))
         {
             var typeArgument = GetSingleTypeArgument(invocation);
@@ -147,7 +144,7 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
             return true;
         }
 
-        var reportedType = node as TypeSyntax ?? node.FirstAncestorOrSelf<TypeSyntax>();
+        var reportedType = node.FirstAncestorOrSelf<TypeSyntax>();
         if (reportedType is null ||
             !TryGetLoggerCategory(model, reportedType, cancellationToken, out var wrongCategory))
         {
@@ -197,11 +194,6 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
 
         foreach (var member in containingType.Members)
         {
-            if (member is TypeDeclarationSyntax)
-            {
-                continue;
-            }
-
             switch (member)
             {
                 case ConstructorDeclarationSyntax constructor when !hasOwnLogger(constructor.ParameterList):
@@ -272,7 +264,7 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
     private static TypeSyntax? GetLoggerTypeArgument(TypeSyntax type)
     {
         var current = UnwrapNullable(type);
-        while (current is QualifiedNameSyntax qualified)
+        if (current is QualifiedNameSyntax qualified)
         {
             current = qualified.Right;
         }

@@ -70,24 +70,17 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         var fix = candidate.Value;
-        var arguments = TemplateArgumentResolver.MapArguments(
-            model,
-            fix.Invocation,
-            fix.Method,
-            cancellationToken);
-        var argumentIndex = ArgumentIndexOfException(arguments, fix.Template, fix.ExceptionArgument);
-
         var annotated = fix.MovedInvocation.WithAdditionalAnnotations(InvocationAnnotation);
         var updatedRoot = root.ReplaceNode(fix.Invocation, annotated);
         var updatedDocument = document.WithSyntaxRoot(updatedRoot);
-        if (argumentIndex < 0)
+        if (fix.ArgumentIndex < 0)
         {
             return updatedDocument;
         }
 
         return await RemoveHoleAsync(
                 updatedDocument,
-                argumentIndex,
+                fix.ArgumentIndex,
                 fix.Template.Parameter.Name,
                 cancellationToken)
             .ConfigureAwait(false);
@@ -101,8 +94,10 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         Diagnostic diagnostic,
         CancellationToken cancellationToken)
     {
-        var invocation = FindInvocation(root, diagnostic.Location.SourceSpan);
-        if (invocation is null)
+        // The exception can itself be a call, so start from the argument that holds it.
+        var exceptionArgument = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true)
+            .FirstAncestorOrSelf<ArgumentSyntax>();
+        if (exceptionArgument?.Parent?.Parent is not InvocationExpressionSyntax invocation)
         {
             return null;
         }
@@ -131,9 +126,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        var exceptionArgument = FindExceptionArgument(invocation, diagnostic.Location.SourceSpan);
-        if (exceptionArgument is null ||
-            HasEarlierExceptionArgument(
+        if (HasEarlierExceptionArgument(
                 arguments,
                 template.Value.Parameter,
                 exceptionArgument,
@@ -148,7 +141,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        var argumentIndex = ArgumentIndexOfException(arguments, template.Value, exceptionArgument);
+        var argumentIndex = PropertyArgumentMapper.IndexOfArgument(arguments, template.Value, exceptionArgument);
         if (!CanSafelyRewriteTemplate(
                 root,
                 model,
@@ -184,33 +177,32 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         var boundKnown = KnownSymbols.Resolve(bound.Model.Compilation, cancellationToken);
+        var boundTemplateName = new LoggingInvocationClassifier(boundKnown).GetTemplateParameterName(bound.Method);
         if (!IsMatchingExceptionOverload(
                 method,
                 bound.Method,
                 templateParameterName,
+                boundTemplateName,
                 allowsPlainMessageOverload,
-                new LoggingInvocationClassifier(boundKnown),
                 boundKnown))
         {
             return null;
         }
 
-        var boundTemplateName =
-            new LoggingInvocationClassifier(boundKnown).GetTemplateParameterName(bound.Method) ?? templateParameterName;
         if (!KeepsParameters(
                 invocation,
                 arguments,
                 template.Value,
                 exceptionArgument,
                 bound,
-                boundTemplateName,
+                boundTemplateName ?? templateParameterName,
                 boundKnown,
                 cancellationToken))
         {
             return null;
         }
 
-        return new FixCandidate(invocation, method, template.Value, exceptionArgument, moved);
+        return new FixCandidate(invocation, template.Value, argumentIndex, moved);
     }
 
     private static async Task<Document> RemoveHoleAsync(
@@ -286,7 +278,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         var original = invocation.ArgumentList.Arguments;
         var exceptionIndex = original.IndexOf(exceptionArgument);
         var templateIndex = original.IndexOf(templateArgument);
-        if (exceptionIndex < 0 || templateIndex < 0 || exceptionIndex <= templateIndex)
+        if (exceptionIndex <= templateIndex)
         {
             return null;
         }
@@ -321,11 +313,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         ArgumentSyntax exceptionArgument)
     {
         var leading = new List<SyntaxTrivia>();
-        if (exceptionIndex > 0)
-        {
-            AppendCommentTrivia(leading, original.GetSeparator(exceptionIndex - 1).TrailingTrivia);
-        }
-
+        AppendCommentTrivia(leading, original.GetSeparator(exceptionIndex - 1).TrailingTrivia);
         AppendLeadingTrivia(leading, exceptionArgument.GetLeadingTrivia());
         if (exceptionArgument.NameColon is { } nameColon)
         {
@@ -336,7 +324,10 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         AppendCommentTrivia(trailing, exceptionArgument.GetTrailingTrivia());
         PromoteSingleLineComments(trailing, leading);
         EnsureLeadingCommentSpacing(leading);
-        EnsureTrailingCommentSpacing(trailing);
+        if (trailing.Count > 0)
+        {
+            trailing.Insert(0, SyntaxFactory.Space);
+        }
 
         return exceptionArgument.WithNameColon(null)
             .WithLeadingTrivia(SyntaxFactory.TriviaList(leading))
@@ -397,26 +388,16 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             var item = trailing[i];
             if (!item.IsKind(SyntaxKind.SingleLineCommentTrivia))
             {
-                if (!item.IsKind(SyntaxKind.EndOfLineTrivia))
-                {
-                    kept.Add(item);
-                }
-
+                kept.Add(item);
                 continue;
             }
 
+            // AppendCommentTrivia always puts a line break after a single-line comment.
             leading.Add(item);
-            if (i + 1 < trailing.Count && trailing[i + 1].IsKind(SyntaxKind.EndOfLineTrivia))
+            leading.Add(trailing[++i]);
+            if (i + 1 < trailing.Count && trailing[i + 1].IsKind(SyntaxKind.WhitespaceTrivia))
             {
                 leading.Add(trailing[++i]);
-                if (i + 1 < trailing.Count && trailing[i + 1].IsKind(SyntaxKind.WhitespaceTrivia))
-                {
-                    leading.Add(trailing[++i]);
-                }
-            }
-            else
-            {
-                leading.Add(SyntaxFactory.EndOfLine("\n"));
             }
         }
 
@@ -437,36 +418,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return;
         }
 
-        comments.Add(last.IsKind(SyntaxKind.SingleLineCommentTrivia)
-            ? SyntaxFactory.EndOfLine("\n")
-            : SyntaxFactory.Space);
+        comments.Add(SyntaxFactory.Space);
     }
-
-    private static void EnsureTrailingCommentSpacing(List<SyntaxTrivia> comments)
-    {
-        if (comments.Count == 0)
-        {
-            return;
-        }
-
-        if (!comments[0].IsKind(SyntaxKind.WhitespaceTrivia) &&
-            !comments[0].IsKind(SyntaxKind.EndOfLineTrivia))
-        {
-            comments.Insert(0, SyntaxFactory.Space);
-        }
-
-        var last = comments[comments.Count - 1];
-        if (last.IsKind(SyntaxKind.SingleLineCommentTrivia))
-        {
-            comments.Add(SyntaxFactory.EndOfLine("\n"));
-        }
-    }
-
-    private static int ArgumentIndexOfException(
-        List<BoundTemplateArgument> arguments,
-        BoundTemplateArgument template,
-        ArgumentSyntax exceptionArgument) =>
-        PropertyArgumentMapper.IndexOfArgument(arguments, template, exceptionArgument);
 
     private static PropertyHole[] BoundHoles(ParsedTemplate parsed) =>
         Array.FindAll(parsed.Properties, hole => hole.BindsArgument);
@@ -519,16 +472,9 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         allowsPlainMessageOverload = false;
         var isOnlyValue = valueCount == 1;
         var hasMap = LiteralSpanMapper.TryMap(model, templateExpression, cancellationToken, out var map);
-        string? templateText;
-        if (hasMap)
-        {
-            templateText = map.Value;
-        }
-        else
-        {
-            var constant = model.GetConstantValue(templateExpression, cancellationToken);
-            templateText = constant.HasValue ? constant.Value as string : null;
-        }
+        var templateText = hasMap
+            ? map.Value
+            : model.GetConstantValue(templateExpression, cancellationToken).Value as string;
 
         if (templateText is null)
         {
@@ -561,7 +507,6 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         if (hasAlignedHole)
         {
             if (!hasMap ||
-                !map.AllowRewrite ||
                 !TryGetHoleRemovalChange(root, map, holes[argumentIndex], out _))
             {
                 return false;
@@ -644,7 +589,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        return !(newOrdinal > 0 && allRemainingPositional && !matchesNewOrdinals);
+        return !allRemainingPositional || matchesNewOrdinals;
     }
 
     private static bool CrossesConflictingLocalAccess(
@@ -657,10 +602,6 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         var arguments = invocation.ArgumentList.Arguments;
         var templateIndex = arguments.IndexOf(templateArgument);
         var exceptionIndex = arguments.IndexOf(exceptionArgument);
-        if (templateIndex < 0 || exceptionIndex <= templateIndex)
-        {
-            return false;
-        }
 
         var exceptionFlow = model.AnalyzeDataFlow(exceptionArgument.Expression);
         if (exceptionFlow is null || !exceptionFlow.Succeeded)
@@ -888,56 +829,29 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         IMethodSymbol originalMethod,
         IMethodSymbol movedMethod,
         string originalTemplateParameterName,
+        string? movedTemplateParameterName,
         bool allowsPlainMessageOverload,
-        LoggingInvocationClassifier classifier,
         KnownSymbols known)
     {
-        var templateParameterName = classifier.GetTemplateParameterName(movedMethod);
-        var requireStringTemplateParameter = false;
-        if (templateParameterName is null)
-        {
-            if (!allowsPlainMessageOverload ||
-                movedMethod.Name != originalMethod.Name ||
-                movedMethod.ContainingType?.MetadataName != originalMethod.ContainingType?.MetadataName)
-            {
-                return false;
-            }
-
-            templateParameterName = originalTemplateParameterName;
-            requireStringTemplateParameter = true;
-        }
-
-        var templateOrdinal = -1;
-        foreach (var parameter in movedMethod.Parameters)
-        {
-            if (parameter.Name == templateParameterName)
-            {
-                if (requireStringTemplateParameter && parameter.Type.SpecialType != SpecialType.System_String)
-                {
-                    return false;
-                }
-
-                templateOrdinal = parameter.Ordinal;
-                break;
-            }
-        }
-
-        if (templateOrdinal <= 0)
+        if (movedTemplateParameterName is null &&
+            (!allowsPlainMessageOverload ||
+             movedMethod.Name != originalMethod.Name ||
+             movedMethod.ContainingType?.MetadataName != originalMethod.ContainingType?.MetadataName))
         {
             return false;
         }
 
+        var followsException = false;
         foreach (var parameter in movedMethod.Parameters)
         {
-            if (parameter.Ordinal >= templateOrdinal)
+            if (parameter.Name == (movedTemplateParameterName ?? originalTemplateParameterName))
             {
-                break;
+                return followsException &&
+                       (movedTemplateParameterName is not null ||
+                        parameter.Type.SpecialType == SpecialType.System_String);
             }
 
-            if (LoggerMessageParameterMapper.IsException(parameter.Type, known))
-            {
-                return true;
-            }
+            followsException |= LoggerMessageParameterMapper.IsException(parameter.Type, known);
         }
 
         return false;
@@ -949,11 +863,6 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         ArgumentSyntax exceptionArgument,
         KnownSymbols known)
     {
-        if (known.Exception is null)
-        {
-            return false;
-        }
-
         foreach (var argument in arguments)
         {
             if (argument.Argument == exceptionArgument)
@@ -971,49 +880,25 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         return false;
     }
 
-    private static ArgumentSyntax? FindExceptionArgument(InvocationExpressionSyntax invocation, TextSpan span)
-    {
-        foreach (var argument in invocation.ArgumentList.Arguments)
-        {
-            if (argument.Expression.Span.Contains(span) || span.Contains(argument.Expression.Span))
-            {
-                return argument;
-            }
-        }
-
-        return null;
-    }
-
-    private static InvocationExpressionSyntax? FindInvocation(SyntaxNode root, TextSpan span)
-    {
-        // The exception can itself be a call, so start from the argument that holds it.
-        return root.FindNode(span, getInnermostNodeForTie: true)
-            .FirstAncestorOrSelf<ArgumentSyntax>()?.Parent?.Parent as InvocationExpressionSyntax;
-    }
-
     private readonly struct FixCandidate
     {
         public FixCandidate(
             InvocationExpressionSyntax invocation,
-            IMethodSymbol method,
             BoundTemplateArgument template,
-            ArgumentSyntax exceptionArgument,
+            int argumentIndex,
             InvocationExpressionSyntax movedInvocation)
         {
             Invocation = invocation;
-            Method = method;
             Template = template;
-            ExceptionArgument = exceptionArgument;
+            ArgumentIndex = argumentIndex;
             MovedInvocation = movedInvocation;
         }
 
         public InvocationExpressionSyntax Invocation { get; }
 
-        public IMethodSymbol Method { get; }
-
         public BoundTemplateArgument Template { get; }
 
-        public ArgumentSyntax ExceptionArgument { get; }
+        public int ArgumentIndex { get; }
 
         public InvocationExpressionSyntax MovedInvocation { get; }
     }

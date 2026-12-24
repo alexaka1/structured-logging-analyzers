@@ -220,7 +220,6 @@ internal sealed class KnownSymbols
             }
             else if (!SymbolEqualityComparer.Default.Equals(_symbol, candidate))
             {
-                _symbol = null;
                 _count++;
             }
         }

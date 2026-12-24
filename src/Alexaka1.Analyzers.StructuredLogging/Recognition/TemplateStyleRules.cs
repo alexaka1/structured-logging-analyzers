@@ -40,7 +40,7 @@ internal static class TemplateStyleRules
         AnalyzerSettings settings,
         bool renameAllTogether = false)
     {
-        if (!target.TryGetMap(context.CancellationToken, out var map, out _))
+        if (!target.TryGetMap(context.CancellationToken, out var map))
         {
             return;
         }
@@ -53,11 +53,11 @@ internal static class TemplateStyleRules
         string?[]? qualifiedNames = null;
         if (allowRewrite && templateParameters is not null && templateParameters.Count == positional.Length)
         {
-            leafNames = SuggestFromParameters(positional.Length, templateParameters, style);
+            leafNames = SuggestFromParameters(templateParameters, style);
         }
         else if (allowRewrite && argumentExpressions is not null)
         {
-            SuggestFromArguments(positional.Length, argumentExpressions, style, out leafNames, out qualifiedNames);
+            SuggestFromArguments(argumentExpressions, style, out leafNames, out qualifiedNames);
         }
 
         if (renameAllTogether && positional.Length > 1)
@@ -115,13 +115,12 @@ internal static class TemplateStyleRules
     }
 
     private static string?[] SuggestFromParameters(
-        int count,
         IReadOnlyList<IParameterSymbol> templateParameters,
         PropertyNamingStyle style)
     {
-        var names = new string?[count];
+        var names = new string?[templateParameters.Count];
         var used = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < templateParameters.Count; i++)
         {
             var suggested = PropertyNaming.Suggest(templateParameters[i].Name, style);
             // The generator ignores case, so `{UserId}` cannot choose between `userId` and `userID`.
@@ -138,19 +137,18 @@ internal static class TemplateStyleRules
     }
 
     private static void SuggestFromArguments(
-        int count,
         IReadOnlyList<ExpressionSyntax?> argumentExpressions,
         PropertyNamingStyle style,
         out string?[] leafNames,
         out string?[] qualifiedNames)
     {
-        leafNames = new string?[count];
-        qualifiedNames = new string?[count];
+        leafNames = new string?[argumentExpressions.Count];
+        qualifiedNames = new string?[argumentExpressions.Count];
         var usedLeaf = new HashSet<string>(StringComparer.Ordinal);
         var usedQualified = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < argumentExpressions.Count; i++)
         {
-            var expression = i < argumentExpressions.Count ? argumentExpressions[i] : null;
+            var expression = argumentExpressions[i];
             if (expression is null)
             {
                 continue;
@@ -172,9 +170,7 @@ internal static class TemplateStyleRules
 
     public static void AnalyzeTrailingPeriod(
         SyntaxNodeAnalysisContext context,
-        SemanticModel model,
-        ref TemplateTarget target,
-        CancellationToken cancellationToken)
+        ref TemplateTarget target)
     {
         var value = target.Value;
         if (value.Length == 0 || value[value.Length - 1] != '.' ||
@@ -183,22 +179,16 @@ internal static class TemplateStyleRules
             return;
         }
 
-        if (!target.TryGetMap(cancellationToken, out var preferredMap, out var expression) ||
-            expression is null)
+        if (!target.TryGetMap(context.CancellationToken, out var map))
         {
             return;
         }
 
-        var last = LastFragment(model, expression, cancellationToken);
-        var map = preferredMap;
-        var mappedLastFragment = ReferenceEquals(map.Expression, last);
-        if (!mappedLastFragment)
+        var last = LastFragment(context.SemanticModel, map.Expression, context.CancellationToken);
+        if (!ReferenceEquals(map.Expression, last) &&
+            LiteralSpanMapper.TryMap(context.SemanticModel, last, context.CancellationToken, out var fragmentMap))
         {
-            if (LiteralSpanMapper.TryMap(model, last, cancellationToken, out var fragmentMap))
-            {
-                map = fragmentMap;
-                mappedLastFragment = true;
-            }
+            map = fragmentMap;
         }
 
         var text = map.Value;
@@ -207,11 +197,8 @@ internal static class TemplateStyleRules
             return;
         }
 
-        var allowRewrite = target.ResolveAllowRewrite(cancellationToken);
-        var span = mappedLastFragment
-            ? map.TryGetSpan(text.Length - 1, 1) ?? last.Span
-            : last.Span;
-        var properties = mappedLastFragment && allowRewrite && map.AllowRewrite
+        var span = map.TryGetSpan(text.Length - 1, 1) ?? last.Span;
+        var properties = target.ResolveAllowRewrite(context.CancellationToken) && map.AllowRewrite
             ? ImmutableDictionary<string, string?>.Empty
             : ImmutableDictionary<string, string?>.Empty.Add(FixProperties.AllowRewrite, "false");
         context.ReportDiagnostic(Diagnostic.Create(
@@ -260,7 +247,7 @@ internal static class TemplateStyleRules
             return;
         }
 
-        if (!target.TryGetMap(context.CancellationToken, out var map, out _))
+        if (!target.TryGetMap(context.CancellationToken, out var map))
         {
             return;
         }
@@ -308,28 +295,18 @@ internal static class TemplateStyleRules
         string? leaf,
         string? qualified)
     {
-        var current = hole.PropertyName;
-        var primary = !string.IsNullOrEmpty(leaf) && !string.Equals(leaf, current, StringComparison.Ordinal)
-            ? leaf
-            : !string.IsNullOrEmpty(qualified) && !string.Equals(qualified, current, StringComparison.Ordinal)
-                ? qualified
-                : null;
-        if (primary is null)
+        if (leaf is null || leaf == hole.PropertyName)
         {
             return null;
         }
 
         var properties = ImmutableDictionary<string, string?>.Empty
-            .Add(FixProperties.SuggestedName, primary)
-            .Add(FixProperties.PropertyName, current)
+            .Add(FixProperties.SuggestedName, leaf)
+            .Add(FixProperties.PropertyName, hole.PropertyName)
             .Add(FixProperties.NameLogicalStart, hole.NameStartIndex.ToString(CultureInfo.InvariantCulture))
             .Add(FixProperties.NameLogicalLength, hole.NameLength.ToString(CultureInfo.InvariantCulture))
             .Add(FixProperties.AllowRewrite, "true");
-        if (!string.IsNullOrEmpty(leaf) &&
-            !string.IsNullOrEmpty(qualified) &&
-            !string.Equals(qualified, leaf, StringComparison.Ordinal) &&
-            !string.Equals(qualified, current, StringComparison.Ordinal) &&
-            !string.Equals(primary, qualified, StringComparison.Ordinal))
+        if (qualified is not null)
         {
             properties = properties.Add(FixProperties.QualifiedSuggestedName, qualified);
         }
@@ -365,9 +342,7 @@ internal static class TemplateStyleRules
                 continue;
             }
 
-            var expression = argumentExpressions != null && i < argumentExpressions.Count
-                ? argumentExpressions[i]
-                : null;
+            var expression = argumentExpressions?[i];
             var current = named[i].PropertyName;
             var leaf = SuggestDuplicateName(named[i], expression, style, ExpressionPropertyName.Kind.Leaf);
             var qualified = SuggestDuplicateName(named[i], expression, style, ExpressionPropertyName.Kind.Qualified);
@@ -385,15 +360,10 @@ internal static class TemplateStyleRules
             leafNames[i] = primary;
             usedQualified.Add(primary);
 
-            if (!string.Equals(qualified, leaf, StringComparison.Ordinal) &&
-                !string.Equals(qualified, current, StringComparison.Ordinal) &&
+            if (!string.Equals(qualified, current, StringComparison.Ordinal) &&
                 !string.Equals(qualified, primaryRaw, StringComparison.Ordinal))
             {
                 qualifiedNames[i] = ExpressionPropertyName.Uniquify(qualified, usedQualified);
-            }
-            else
-            {
-                qualifiedNames[i] = primary;
             }
         }
     }
@@ -413,8 +383,7 @@ internal static class TemplateStyleRules
             }
         }
 
-        var fromHole = PropertyNaming.Suggest(hole.PropertyName, style);
-        return string.IsNullOrEmpty(fromHole) ? hole.PropertyName : fromHole;
+        return PropertyNaming.Suggest(hole.PropertyName, style);
     }
 
     private static void AnalyzeNaming(
@@ -430,14 +399,8 @@ internal static class TemplateStyleRules
         var allowRewrite = false;
         foreach (var hole in named)
         {
-            if (string.IsNullOrEmpty(hole.PropertyName))
-            {
-                continue;
-            }
-
             var suggested = PropertyNaming.Suggest(hole.PropertyName, style);
-            if (string.Equals(suggested, hole.PropertyName, StringComparison.Ordinal) ||
-                ExpressionPropertyName.IsPositionalName(suggested))
+            if (string.Equals(suggested, hole.PropertyName, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -454,7 +417,7 @@ internal static class TemplateStyleRules
 
             if (map is null)
             {
-                if (!target.TryGetMap(context.CancellationToken, out map, out _))
+                if (!target.TryGetMap(context.CancellationToken, out map))
                 {
                     return;
                 }
@@ -523,12 +486,12 @@ internal static class TemplateStyleRules
         TemplateSourceMap map,
         PropertyHole hole,
         DiagnosticDescriptor descriptor,
-        ImmutableDictionary<string, string?>? properties = null)
+        ImmutableDictionary<string, string?>? properties)
     {
         context.ReportDiagnostic(Diagnostic.Create(
             descriptor,
             HoleLocation(map, hole),
-            properties ?? ImmutableDictionary<string, string?>.Empty));
+            properties));
     }
 
     internal static Location HoleLocation(TemplateSourceMap map, PropertyHole hole)

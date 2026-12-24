@@ -10,16 +10,6 @@ internal static class MessageTemplateParser
 {
     public static ParsedTemplate Parse(string template, TemplateDialect dialect)
     {
-        if (template is null)
-        {
-            throw new ArgumentNullException(nameof(template));
-        }
-
-        if (template.Length == 0)
-        {
-            return ParsedTemplate.Empty;
-        }
-
         var hasFirst = false;
         var hasUnrecognizedHole = false;
         PropertyHole firstHole = default;
@@ -121,12 +111,6 @@ internal static class MessageTemplateParser
 
         next = scan + 1;
         var interiorStart = open + 1;
-        var interiorLength = scan - interiorStart;
-        if (interiorLength == 0)
-        {
-            return false;
-        }
-
         if (!TrySplitInterior(
                 template,
                 interiorStart,
@@ -212,8 +196,7 @@ internal static class MessageTemplateParser
         var alignment = alignmentLength > 0 ? template.Substring(alignmentStart, alignmentLength) : null;
         var format = formatLength > 0 ? template.Substring(formatStart, formatLength) : null;
         var positional = allAsciiDigits &&
-                         int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out var position) &&
-                         position >= 0;
+                         int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out _);
         hole = new PropertyHole(
             name,
             raw,
@@ -289,16 +272,9 @@ internal static class MessageTemplateParser
 
         alignmentStart = comma + 1;
         alignmentLength = colon - alignmentStart;
-        if (alignmentLength <= 0)
-        {
-            formatStart = 0;
-            formatLength = 0;
-            return false;
-        }
-
         formatStart = colon + 1;
         formatLength = end - formatStart;
-        return true;
+        return alignmentLength > 0;
     }
 
     private static bool TryReadDestructuring(char c, out DestructuringKind kind)

@@ -54,7 +54,7 @@ public sealed class AddContextDestructuringCodeFixProvider : CodeFixProvider
         }
 
         var invocation = FindInvocation(root, diagnostic.Location.SourceSpan);
-        if (invocation is null || invocation.ArgumentList.Arguments.Count != 2)
+        if (invocation is null)
         {
             return document;
         }
@@ -72,9 +72,6 @@ public sealed class AddContextDestructuringCodeFixProvider : CodeFixProvider
     }
 
     private static InvocationExpressionSyntax? FindInvocation(SyntaxNode root,
-        Microsoft.CodeAnalysis.Text.TextSpan span)
-    {
-        var node = root.FindNode(span, getInnermostNodeForTie: true);
-        return node as InvocationExpressionSyntax ?? node.FirstAncestorOrSelf<InvocationExpressionSyntax>();
-    }
+        Microsoft.CodeAnalysis.Text.TextSpan span) =>
+        root.FindNode(span, getInnermostNodeForTie: true).FirstAncestorOrSelf<InvocationExpressionSyntax>();
 }

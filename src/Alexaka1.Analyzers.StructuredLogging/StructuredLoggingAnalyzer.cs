@@ -162,15 +162,9 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            var location = target.ResolveAttributeNameLocation(context.CancellationToken);
-            if (location is null)
-            {
-                return;
-            }
-
             context.ReportDiagnostic(Diagnostic.Create(
                 Descriptors.GeneratedLoggingCannotUseSemanticConventions,
-                location));
+                target.ResolveAttributeNameLocation(context.CancellationToken)));
             return;
         }
     }
@@ -298,7 +292,10 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         }
 
         var isDefine = LoggerMessageParameterMapper.IsLoggerMessageDefine(method, known);
-        AnalyzeException(context, method, template, arguments, known, skip: isDefine);
+        if (!isDefine)
+        {
+            AnalyzeException(context, method, template, arguments, known);
+        }
 
         if (!isConstant)
         {
@@ -321,7 +318,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 allowRewrite: false);
         }
 
-        var target = TemplateTarget.FromMap(map, template.Expression, allowRewrite: true);
+        var target = TemplateTarget.FromMap(map);
 
         // ZLogger 1.x accepts only numeric holes and throws on named ones. NLog overloads without values
         // print the message verbatim. No hole rule applies to either.
@@ -349,11 +346,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 renameAllTogether: isNLog);
         }
 
-        TemplateStyleRules.AnalyzeTrailingPeriod(
-            context,
-            context.SemanticModel,
-            ref target,
-            context.CancellationToken);
+        TemplateStyleRules.AnalyzeTrailingPeriod(context, ref target);
     }
 
     private static void AnalyzeTemplateRules(
@@ -459,7 +452,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         }
 
         var target = TemplateTarget.FromLoggerMessageAttribute(
-            hasKnownConstantMessage ? constantMessage : null,
+            constantMessage,
             context.SemanticModel,
             attribute,
             method,
@@ -468,7 +461,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             identifierTokensByType,
             semanticModels);
 
-        if (!hasKnownConstantMessage && !target.TryGetMap(context.CancellationToken, out _, out _))
+        if (!hasKnownConstantMessage && !target.TryGetMap(context.CancellationToken, out _))
         {
             return;
         }
@@ -497,11 +490,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 regexCache);
         }
 
-        TemplateStyleRules.AnalyzeTrailingPeriod(
-            context,
-            context.SemanticModel,
-            ref target,
-            context.CancellationToken);
+        TemplateStyleRules.AnalyzeTrailingPeriod(context, ref target);
     }
 
     private static void AnalyzeAnonymousAndComplex(
@@ -555,14 +544,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         IMethodSymbol method,
         BoundTemplateArgument template,
         List<BoundTemplateArgument> arguments,
-        KnownSymbols known,
-        bool skip)
+        KnownSymbols known)
     {
-        if (skip)
-        {
-            return;
-        }
-
         var invalid = FindInvalidExceptionArgument(context, arguments, template, known);
         if (invalid is null)
         {

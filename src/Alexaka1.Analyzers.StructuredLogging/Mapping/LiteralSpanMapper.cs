@@ -31,12 +31,12 @@ internal sealed class TemplateSourceMap
         AllowRewrite = allowRewrite;
     }
 
-    public TemplateSourceMap(string value, int directSourceStart, ExpressionSyntax expression, bool allowRewrite)
+    public TemplateSourceMap(string value, int directSourceStart, ExpressionSyntax expression)
     {
         Value = value;
         _directSourceStart = directSourceStart;
         Expression = expression;
-        AllowRewrite = allowRewrite;
+        AllowRewrite = true;
     }
 
     public string Value { get; }
@@ -124,7 +124,7 @@ internal static class LiteralSpanMapper
             return TryMapSingleLiteral(literal.Token, expression, out map);
         }
 
-        var fragments = new List<(string Value, MappedChar[] Chars, bool AllowRewrite)>();
+        var fragments = new List<(string Value, MappedChar[] Chars)>();
         if (!TryCollect(model, unwrapped, fragments, cancellationToken))
         {
             map = null!;
@@ -134,7 +134,7 @@ internal static class LiteralSpanMapper
         if (fragments.Count == 1)
         {
             var single = fragments[0];
-            map = new TemplateSourceMap(single.Value, single.Chars, expression, single.AllowRewrite);
+            map = new TemplateSourceMap(single.Value, single.Chars, expression, allowRewrite: true);
             return true;
         }
 
@@ -147,17 +147,15 @@ internal static class LiteralSpanMapper
         var builder = new MappedChar[total];
         var text = new char[total];
         var offset = 0;
-        var allowRewrite = true;
         for (var i = 0; i < fragments.Count; i++)
         {
             var fragment = fragments[i];
             fragment.Value.CopyTo(0, text, offset, fragment.Value.Length);
             Array.Copy(fragment.Chars, 0, builder, offset, fragment.Chars.Length);
             offset += fragment.Value.Length;
-            allowRewrite &= fragment.AllowRewrite;
         }
 
-        map = new TemplateSourceMap(new string(text), builder, expression, allowRewrite);
+        map = new TemplateSourceMap(new string(text), builder, expression, allowRewrite: true);
         return true;
     }
 
@@ -172,7 +170,7 @@ internal static class LiteralSpanMapper
 
         if (source.Length == value.Length + 2 && source[0] == '"' && source[source.Length - 1] == '"')
         {
-            map = new TemplateSourceMap(value, spanStart + 1, expression, allowRewrite: true);
+            map = new TemplateSourceMap(value, spanStart + 1, expression);
             return true;
         }
 
@@ -181,17 +179,17 @@ internal static class LiteralSpanMapper
             source[1] == '"' &&
             source[source.Length - 1] == '"')
         {
-            map = new TemplateSourceMap(value, spanStart + 2, expression, allowRewrite: true);
+            map = new TemplateSourceMap(value, spanStart + 2, expression);
             return true;
         }
 
-        if (!TryMapLiteralToken(token, out var mappedValue, out var chars, out var allowRewrite))
+        if (!TryMapLiteralToken(token, out var mappedValue, out var chars))
         {
             map = null!;
             return false;
         }
 
-        map = new TemplateSourceMap(mappedValue, chars, expression, allowRewrite);
+        map = new TemplateSourceMap(mappedValue, chars, expression, allowRewrite: true);
         return true;
     }
 
@@ -212,7 +210,7 @@ internal static class LiteralSpanMapper
     private static bool TryCollect(
         SemanticModel model,
         ExpressionSyntax expression,
-        List<(string Value, MappedChar[] Chars, bool AllowRewrite)> fragments,
+        List<(string Value, MappedChar[] Chars)> fragments,
         CancellationToken cancellationToken)
     {
         expression = Unwrap(expression);
@@ -260,57 +258,41 @@ internal static class LiteralSpanMapper
 
     private static bool TryMapLiteral(
         SyntaxToken token,
-        List<(string Value, MappedChar[] Chars, bool AllowRewrite)> fragments)
+        List<(string Value, MappedChar[] Chars)> fragments)
     {
-        if (!TryMapLiteralToken(token, out var value, out var map, out var allowRewrite))
+        if (!TryMapLiteralToken(token, out var value, out var map))
         {
             return false;
         }
 
-        fragments.Add((value, map, allowRewrite));
+        fragments.Add((value, map));
         return true;
     }
 
     private static bool TryMapLiteralToken(
         SyntaxToken token,
         out string value,
-        out MappedChar[] map,
-        out bool allowRewrite)
+        out MappedChar[] map)
     {
         value = token.ValueText;
         var source = token.Text;
         var spanStart = token.SpanStart;
-        allowRewrite = true;
 
         if (IsRaw(source))
         {
-            if (!TryMapRaw(source, spanStart, value, out map))
-            {
-                return false;
-            }
-        }
-        else if (IsVerbatim(source))
-        {
-            map = MapVerbatim(source, spanStart, value);
-        }
-        else
-        {
-            map = MapRegular(source, spanStart, value);
+            return TryMapRaw(source, spanStart, value, out map);
         }
 
-        if (map.Length != value.Length)
-        {
-            map = FallbackMap(token.Span, value);
-            allowRewrite = false;
-        }
-
+        map = IsVerbatim(source)
+            ? MapVerbatim(source, spanStart, value)
+            : MapRegular(source, spanStart, value);
         return true;
     }
 
     private static bool TryMapConstantInterpolation(
         SemanticModel model,
         InterpolatedStringExpressionSyntax interpolated,
-        List<(string Value, MappedChar[] Chars, bool AllowRewrite)> fragments,
+        List<(string Value, MappedChar[] Chars)> fragments,
         CancellationToken cancellationToken)
     {
         var constant = model.GetConstantValue(interpolated, cancellationToken);
@@ -319,43 +301,31 @@ internal static class LiteralSpanMapper
             return false;
         }
 
-        if (IsRawInterpolated(interpolated))
-        {
-            var onlyText = true;
-            foreach (var content in interpolated.Contents)
-            {
-                if (content is not InterpolatedStringTextSyntax)
-                {
-                    onlyText = false;
-                    break;
-                }
-            }
-
-            if (onlyText &&
-                TryMapRaw(interpolated.ToString(), interpolated.SpanStart, constantText, out var rawMap))
-            {
-                fragments.Add((constantText, rawMap, true));
-                return true;
-            }
-        }
-
-        var values = new StringBuilder();
         foreach (var content in interpolated.Contents)
         {
-            if (content is InterpolatedStringTextSyntax text)
-            {
-                if (!TryMapInterpolatedText(interpolated, text.TextToken, out var value, out var map))
-                {
-                    return false;
-                }
-
-                values.Append(value);
-                fragments.Add((value, map, true));
-            }
-            else
+            if (content is not InterpolatedStringTextSyntax)
             {
                 return false;
             }
+        }
+
+        if (IsRawInterpolated(interpolated) &&
+            TryMapRaw(interpolated.ToString(), interpolated.SpanStart, constantText, out var rawMap))
+        {
+            fragments.Add((constantText, rawMap));
+            return true;
+        }
+
+        var values = new StringBuilder();
+        foreach (InterpolatedStringTextSyntax text in interpolated.Contents)
+        {
+            if (!TryMapInterpolatedText(interpolated, text.TextToken, out var value, out var map))
+            {
+                return false;
+            }
+
+            values.Append(value);
+            fragments.Add((value, map));
         }
 
         return string.Equals(values.ToString(), constantText, StringComparison.Ordinal);
@@ -527,16 +497,9 @@ internal static class LiteralSpanMapper
         int maximumDigits,
         out int value)
     {
-        value = 0;
-        var digits = 0;
-        while (digits < maximumDigits && index < source.Length && IsHex(source[index]))
-        {
-            value = (value << 4) + HexValue(source[index]);
-            index++;
-            digits++;
-        }
-
-        return digits >= minimumDigits;
+        var start = index;
+        value = ReadHex(source, ref index, maximumDigits);
+        return index - start >= minimumDigits;
     }
 
     private static bool IsVerbatimInterpolated(InterpolatedStringExpressionSyntax interpolated)
@@ -604,17 +567,14 @@ internal static class LiteralSpanMapper
             {
                 var escapeStart = i;
                 i++;
-                var consumed = ReadEscape(source, ref i, out var logicalChars);
+                var logicalChars = ReadEscape(source, ref i);
                 var span = new TextSpan(spanStart + escapeStart, i - escapeStart);
                 for (var n = 0; n < logicalChars && logical < value.Length; n++)
                 {
                     map[logical++] = new MappedChar(span);
                 }
 
-                if (consumed)
-                {
-                    continue;
-                }
+                continue;
             }
 
             map[logical++] = new MappedChar(new TextSpan(spanStart + i, 1));
@@ -624,46 +584,20 @@ internal static class LiteralSpanMapper
         return map;
     }
 
-    private static bool ReadEscape(string source, ref int i, out int logicalChars)
+    private static int ReadEscape(string source, ref int i)
     {
-        logicalChars = 1;
-        if (i >= source.Length)
-        {
-            return false;
-        }
-
         var c = source[i];
         i++;
         switch (c)
         {
-            case '\'':
-            case '"':
-            case '\\':
-            case '0':
-            case 'a':
-            case 'b':
-            case 'f':
-            case 'n':
-            case 'r':
-            case 't':
-            case 'v':
-                return true;
             case 'x':
-                ReadHex(source, ref i, 4);
-                return true;
             case 'u':
                 ReadHex(source, ref i, 4);
-                return true;
+                return 1;
             case 'U':
-                var code = ReadHex(source, ref i, 8);
-                if (code > 0xFFFF)
-                {
-                    logicalChars = 2;
-                }
-
-                return true;
+                return ReadHex(source, ref i, 8) > 0xFFFF ? 2 : 1;
             default:
-                return true;
+                return 1;
         }
     }
 
@@ -705,30 +639,15 @@ internal static class LiteralSpanMapper
     private static MappedChar[] MapVerbatim(string source, int spanStart, string value)
     {
         var map = new MappedChar[value.Length];
-        var i = 0;
-        if (i < source.Length && source[i] == '@')
-        {
-            i++;
-        }
-
-        if (i < source.Length && source[i] == '"')
-        {
-            i++;
-        }
-
+        var i = 2;
         var logical = 0;
         while (i < source.Length && logical < value.Length)
         {
             if (source[i] == '"')
             {
-                if (i + 1 < source.Length && source[i + 1] == '"')
-                {
-                    map[logical++] = new MappedChar(new TextSpan(spanStart + i, 2));
-                    i += 2;
-                    continue;
-                }
-
-                break;
+                map[logical++] = new MappedChar(new TextSpan(spanStart + i, 2));
+                i += 2;
+                continue;
             }
 
             map[logical++] = new MappedChar(new TextSpan(spanStart + i, 1));
@@ -781,17 +700,9 @@ internal static class LiteralSpanMapper
             return false;
         }
 
-        var closingLineStart = FindLineStart(source, closingQuoteStart);
-        var contentEnd = closingLineStart;
-        if (contentEnd > 0 && source[contentEnd - 1] == '\n')
-        {
-            contentEnd--;
-            if (contentEnd > 0 && source[contentEnd - 1] == '\r')
-            {
-                contentEnd--;
-            }
-        }
-        else if (contentEnd > 0 && source[contentEnd - 1] == '\r')
+        // The closing line starts after a newline, at the latest the one that ends the opening line.
+        var contentEnd = FindLineStart(source, closingQuoteStart) - 1;
+        if (source[contentEnd] == '\n' && source[contentEnd - 1] == '\r')
         {
             contentEnd--;
         }
@@ -826,7 +737,6 @@ internal static class LiteralSpanMapper
             var sourceIndex = contentStart + logical;
             if (source[sourceIndex] != value[logical])
             {
-                map = Array.Empty<MappedChar>();
                 return false;
             }
 
@@ -848,7 +758,7 @@ internal static class LiteralSpanMapper
         var sourceIndex = contentStart;
         var logicalIndex = 0;
 
-        while (sourceIndex < contentEnd || logicalIndex < value.Length)
+        while (true)
         {
             var sourceLineEnd = FindNewLineStart(source, sourceIndex, contentEnd);
             var logicalLineEnd = FindNewLineStart(value, logicalIndex, value.Length);
@@ -857,7 +767,6 @@ internal static class LiteralSpanMapper
             var indentationLength = sourceLineLength - logicalLineLength;
             if (indentationLength < 0)
             {
-                map = Array.Empty<MappedChar>();
                 return false;
             }
 
@@ -866,7 +775,6 @@ internal static class LiteralSpanMapper
             {
                 if (source[mappedLineStart + i] != value[logicalIndex + i])
                 {
-                    map = Array.Empty<MappedChar>();
                     return false;
                 }
 
@@ -877,17 +785,11 @@ internal static class LiteralSpanMapper
             logicalIndex = logicalLineEnd;
             if (sourceIndex == contentEnd || logicalIndex == value.Length)
             {
-                break;
+                return sourceIndex == contentEnd && logicalIndex == value.Length;
             }
 
             var sourceNewLineLength = ReadNewLineLength(source, sourceIndex, contentEnd);
             var logicalNewLineLength = ReadNewLineLength(value, logicalIndex, value.Length);
-            if (sourceNewLineLength == 0 || logicalNewLineLength == 0)
-            {
-                map = Array.Empty<MappedChar>();
-                return false;
-            }
-
             var newLineSpan = new TextSpan(spanStart + sourceIndex, sourceNewLineLength);
             for (var i = 0; i < logicalNewLineLength; i++)
             {
@@ -897,14 +799,6 @@ internal static class LiteralSpanMapper
             sourceIndex += sourceNewLineLength;
             logicalIndex += logicalNewLineLength;
         }
-
-        if (sourceIndex != contentEnd || logicalIndex != value.Length)
-        {
-            map = Array.Empty<MappedChar>();
-            return false;
-        }
-
-        return true;
     }
 
     private static bool TryReadNewLine(string text, ref int index)
@@ -947,17 +841,5 @@ internal static class LiteralSpanMapper
         }
 
         return start;
-    }
-
-    private static MappedChar[] FallbackMap(TextSpan span, string value)
-    {
-        var map = new MappedChar[value.Length];
-        var unit = new MappedChar(span);
-        for (var i = 0; i < map.Length; i++)
-        {
-            map[i] = unit;
-        }
-
-        return map;
     }
 }
