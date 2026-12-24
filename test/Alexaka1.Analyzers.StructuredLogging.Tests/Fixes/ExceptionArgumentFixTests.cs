@@ -281,6 +281,102 @@ public sealed class ExceptionArgumentFixTests
             typeof(MoveExceptionArgumentCodeFixProvider));
     }
 
+    [Theory]
+    [InlineData(
+        "\"Failed {Op} {Error}\", \"save\", /// keep\n            {|AASL0005:ex|}",
+        "/// keep\n            ex, \"Failed {Op}\", \"save\"")]
+    [InlineData(
+        "\"Failed {Op} {Error}\", \"save\",\n            /// keep\n            {|AASL0005:ex|}",
+        "            /// keep\n            ex, \"Failed {Op}\", \"save\"")]
+    [InlineData(
+        "\"Failed {Op} {Error}\", \"save\", /** keep */ {|AASL0005:ex|}",
+        "/** keep */ ex, \"Failed {Op}\", \"save\"")]
+    [InlineData(
+        "\"Failed {Op} {Error}\", \"save\", {|AASL0005:ex|}\n            /// keep\n            ",
+        "ex, \"Failed {Op}\", \"save\"            /// keep\n            ")]
+    [InlineData(
+        "\"Failed {Op} {Error}\", \"save\", {|AASL0005:ex|} /** keep */",
+        "ex, \"Failed {Op}\", \"save\"/** keep */")]
+    [InlineData(
+        "\"Failed {Op} {Error}\", \"save\"\n            /* keep */, {|AASL0005:ex|}",
+        "/* keep */ ex, \"Failed {Op}\", \"save\"\n")]
+    [InlineData(
+        "\"Failed {Op} {Error}\", \"save\"\n            // keep\n            , {|AASL0005:ex|}",
+        "// keep\n            ex, \"Failed {Op}\", \"save\"\n")]
+    [InlineData(
+        "\"Failed {Op} {Error}\", \"save\"\n            /// keep\n            , {|AASL0005:ex|}",
+        "/// keep\n            ex, \"Failed {Op}\", \"save\"\n")]
+    [InlineData(
+        "\"Failed {Error}\", /* keep */ args: {|AASL0005:ex|}",
+        "/* keep */ ex, \"Failed\"")]
+    [InlineData(
+        "\"Failed {Error}\", args /* keep */: {|AASL0005:ex|}",
+        "/* keep */ ex, \"Failed\"")]
+    [InlineData(
+        "\"Failed {Error}\", args\n            /* keep */ : {|AASL0005:ex|}",
+        "/* keep */ ex, \"Failed\"")]
+    [InlineData(
+        "\"Failed {Error}\", args: /* keep */ {|AASL0005:ex|}",
+        "/* keep */ ex, \"Failed\"")]
+    [InlineData(
+        "\"Failed {Error}\", args:\n            /* keep */ {|AASL0005:ex|}",
+        "/* keep */ ex, \"Failed\"")]
+    [InlineData(
+        "\"Failed {Error}\", args: /// keep\n            {|AASL0005:ex|}",
+        "/// keep\n            ex, \"Failed\"")]
+    public Task AASL0005_preserves_comments_in_every_position(string arguments, string fixedArguments)
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            Source(arguments),
+            Source(fixedArguments),
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+
+        static string Source(string arguments) =>
+            $$"""
+              using System;
+              using Microsoft.Extensions.Logging;
+              class C
+              {
+                  void M(ILogger logger, Exception ex)
+                  {
+                      logger.LogError({{arguments}});
+                  }
+              }
+              """;
+    }
+
+    [Theory]
+    [InlineData("value:\n            /* keep */ in {|AASL0005:ex|}", "/* keep */ in ex")]
+    [InlineData("value: in\n            /* keep */ {|AASL0005:ex|}", "in\n            /* keep */ ex")]
+    public Task AASL0005_preserves_comments_around_an_in_modifier_once(string argument, string fixedArgument)
+    {
+        return AnalyzerTestHost.VerifyFixAsync(
+            Source("\"Failed {Error}\", " + argument),
+            Source(fixedArgument + ", \"Failed\""),
+            "AASL0005",
+            typeof(MoveExceptionArgumentCodeFixProvider));
+
+        static string Source(string arguments) =>
+            $$"""
+              using System;
+              class Logger
+              {
+                  [Serilog.Core.MessageTemplateFormatMethod("template")]
+                  public void Error<T>(string template, in T value) { }
+                  [Serilog.Core.MessageTemplateFormatMethod("template")]
+                  public void Error(in Exception exception, string template) { }
+              }
+              class C
+              {
+                  void M(Logger logger, Exception ex)
+                  {
+                      logger.Error({{arguments}});
+                  }
+              }
+              """;
+    }
+
     [Fact]
     public Task AASL0005_preserves_unaffected_separator_comments()
     {

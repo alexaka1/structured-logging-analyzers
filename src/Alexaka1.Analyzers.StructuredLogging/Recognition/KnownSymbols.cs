@@ -14,7 +14,6 @@ internal sealed class KnownSymbols
         INamedTypeSymbol? loggerMessageAttribute,
         INamedTypeSymbol? loggerMessage,
         INamedTypeSymbol? serilogLogger,
-        INamedTypeSymbol? serilogLog,
         INamedTypeSymbol? zloggerExtensions,
         bool hasAnyLoggingLibrary,
         bool hasMicrosoftLogging,
@@ -29,7 +28,6 @@ internal sealed class KnownSymbols
         LoggerMessageAttribute = loggerMessageAttribute;
         LoggerMessage = loggerMessage;
         SerilogLogger = serilogLogger;
-        SerilogLog = serilogLog;
         ZLoggerExtensions = zloggerExtensions;
         HasAnyLoggingLibrary = hasAnyLoggingLibrary;
         HasMicrosoftLogging = hasMicrosoftLogging;
@@ -54,8 +52,6 @@ internal sealed class KnownSymbols
 
     public INamedTypeSymbol? SerilogLogger { get; }
 
-    public INamedTypeSymbol? SerilogLog { get; }
-
     public INamedTypeSymbol? ZLoggerExtensions { get; }
 
     public bool HasAnyLoggingLibrary { get; }
@@ -77,7 +73,6 @@ internal sealed class KnownSymbols
         SymbolMatch logLevels = default;
         SymbolMatch loggerMessageAttributes = default;
         SymbolMatch serilogLoggers = default;
-        SymbolMatch serilogLogs = default;
         SymbolMatch serilogAttributes = default;
         SymbolMatch nlogAttributes = default;
         SymbolMatch nlogLoggers = default;
@@ -92,7 +87,6 @@ internal sealed class KnownSymbols
             ref logLevels,
             ref loggerMessageAttributes,
             ref serilogLoggers,
-            ref serilogLogs,
             ref serilogAttributes,
             ref nlogAttributes,
             ref nlogLoggers,
@@ -110,7 +104,6 @@ internal sealed class KnownSymbols
                 ref logLevels,
                 ref loggerMessageAttributes,
                 ref serilogLoggers,
-                ref serilogLogs,
                 ref serilogAttributes,
                 ref nlogAttributes,
                 ref nlogLoggers,
@@ -143,7 +136,6 @@ internal sealed class KnownSymbols
             loggerMessageAttributes.Unambiguous,
             loggerMessages.Unambiguous,
             serilogLoggers.Unambiguous,
-            serilogLogs.Unambiguous,
             zloggerExtensions.Unambiguous,
             hasAnyLoggingLibrary,
             hasMicrosoftLogging,
@@ -159,7 +151,6 @@ internal sealed class KnownSymbols
         ref SymbolMatch logLevels,
         ref SymbolMatch loggerMessageAttributes,
         ref SymbolMatch serilogLoggers,
-        ref SymbolMatch serilogLogs,
         ref SymbolMatch serilogAttributes,
         ref SymbolMatch nlogAttributes,
         ref SymbolMatch nlogLoggers,
@@ -180,7 +171,6 @@ internal sealed class KnownSymbols
         if (namespaces.Contains("Serilog"))
         {
             serilogLoggers.Add(assembly.GetTypeByMetadataName("Serilog.ILogger"));
-            serilogLogs.Add(assembly.GetTypeByMetadataName("Serilog.Log"));
             serilogAttributes.Add(
                 assembly.GetTypeByMetadataName("Serilog.Core.MessageTemplateFormatMethodAttribute"));
         }

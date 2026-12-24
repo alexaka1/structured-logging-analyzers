@@ -313,11 +313,16 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         ArgumentSyntax exceptionArgument)
     {
         var leading = new List<SyntaxTrivia>();
-        AppendCommentTrivia(leading, original.GetSeparator(exceptionIndex - 1).TrailingTrivia);
+        var separator = original.GetSeparator(exceptionIndex - 1);
+        AppendCommentTrivia(leading, separator.LeadingTrivia);
+        AppendCommentTrivia(leading, separator.TrailingTrivia);
         AppendLeadingTrivia(leading, exceptionArgument.GetLeadingTrivia());
         if (exceptionArgument.NameColon is { } nameColon)
         {
-            AppendCommentTrivia(leading, nameColon.GetTrailingTrivia());
+            AppendCommentTrivia(leading, nameColon.Name.GetTrailingTrivia());
+            AppendCommentTrivia(leading, nameColon.ColonToken.LeadingTrivia);
+            AppendCommentTrivia(leading, nameColon.ColonToken.TrailingTrivia);
+            AppendCommentTrivia(leading, exceptionArgument.WithNameColon(null).GetLeadingTrivia());
         }
 
         var trailing = new List<SyntaxTrivia>();
@@ -339,39 +344,40 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         for (var i = 0; i < trivia.Count; i++)
         {
             var item = trivia[i];
-            if (!item.IsKind(SyntaxKind.MultiLineCommentTrivia) &&
-                !item.IsKind(SyntaxKind.SingleLineCommentTrivia))
+            if (!IsComment(item))
             {
                 continue;
             }
 
             comments.Add(item);
-            if (!item.IsKind(SyntaxKind.SingleLineCommentTrivia))
+            if (item.IsKind(SyntaxKind.SingleLineCommentTrivia))
+            {
+                comments.Add(i + 1 < trivia.Count && trivia[i + 1].IsKind(SyntaxKind.EndOfLineTrivia)
+                    ? trivia[++i]
+                    : SyntaxFactory.EndOfLine("\n"));
+            }
+            else if (!item.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia))
             {
                 continue;
             }
 
-            if (i + 1 < trivia.Count && trivia[i + 1].IsKind(SyntaxKind.EndOfLineTrivia))
+            if (i + 1 < trivia.Count && trivia[i + 1].IsKind(SyntaxKind.WhitespaceTrivia))
             {
                 comments.Add(trivia[++i]);
-                if (i + 1 < trivia.Count && trivia[i + 1].IsKind(SyntaxKind.WhitespaceTrivia))
-                {
-                    comments.Add(trivia[++i]);
-                }
-            }
-            else
-            {
-                comments.Add(SyntaxFactory.EndOfLine("\n"));
             }
         }
     }
+
+    // Roslyn reads `///` and `/** */` as documentation comments even between arguments.
+    private static bool IsComment(SyntaxTrivia trivia) =>
+        trivia.Kind() is SyntaxKind.SingleLineCommentTrivia or SyntaxKind.MultiLineCommentTrivia
+            or SyntaxKind.SingleLineDocumentationCommentTrivia or SyntaxKind.MultiLineDocumentationCommentTrivia;
 
     private static void AppendLeadingTrivia(List<SyntaxTrivia> comments, SyntaxTriviaList trivia)
     {
         foreach (var item in trivia)
         {
-            if (item.IsKind(SyntaxKind.MultiLineCommentTrivia) ||
-                item.IsKind(SyntaxKind.SingleLineCommentTrivia) ||
+            if (IsComment(item) ||
                 item.IsKind(SyntaxKind.EndOfLineTrivia) ||
                 item.IsKind(SyntaxKind.WhitespaceTrivia))
             {

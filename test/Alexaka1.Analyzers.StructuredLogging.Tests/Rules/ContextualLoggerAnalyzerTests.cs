@@ -392,6 +392,30 @@ public sealed class ContextualLoggerAnalyzerTests
             requireSuccessfulCompilation: true);
     }
 
+    [Fact]
+    public Task ForContext_is_recognized_on_a_Serilog_Log_class_declared_in_the_project() =>
+        AnalyzerTestHost.VerifyAsync(
+            /*lang=csharp*/ """
+                            namespace Serilog
+                            {
+                                static class Log
+                                {
+                                    public static ILogger ForContext<T>() => null;
+                                    public static ILogger ForContext(string propertyName, object value, bool destructureObjects = false) => null;
+                                }
+                            }
+                            class Other { }
+                            class C
+                            {
+                                void M(Serilog.ILogger logger)
+                                {
+                                    {|AASL0004:Serilog.Log.ForContext<Other>()|};
+                                    Serilog.Log.ForContext({|AASL0010:"user_id"|}, 1);
+                                    {|AASL0004:logger.ForContext<Other>()|};
+                                }
+                            }
+                            """);
+
     private static ImmutableArray<MetadataReference> MicrosoftLoggingReferences() =>
         NuGetPackageResolver.GetReferences().Add(
             MetadataReference.CreateFromFile(typeof(Microsoft.Extensions.Logging.ILogger).Assembly.Location));
