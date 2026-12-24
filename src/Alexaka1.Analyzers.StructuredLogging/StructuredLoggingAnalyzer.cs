@@ -257,7 +257,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         // print the message verbatim. No hole rule applies to either.
         var isNLog = LoggingInvocationClassifier.IsNLogType(method.ContainingType);
         if (!classifier.IsZLogger(method) &&
-            !(isNLog && template.Parameter.Ordinal == method.Parameters.Length - 1))
+            !(isNLog && IsLastParameter(template.Parameter)))
         {
             var dialect = classifier.GetDialect(method);
             var parsed = MessageTemplateParser.Parse(map.Value, dialect);
@@ -281,6 +281,11 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
 
         TemplateStyleRules.AnalyzeTrailingPeriod(context, ref target);
     }
+
+    // IOperation returns the parameters of an unreduced extension method, so `method` can count one less.
+    private static bool IsLastParameter(IParameterSymbol parameter) =>
+        parameter.ContainingSymbol is IMethodSymbol { Parameters: var parameters } &&
+        parameter.Ordinal == parameters.Length - 1;
 
     // A separate method, because its lambda would otherwise allocate a closure for every invocation.
     private static BoundTemplateArgument? FindCandidateTemplate(

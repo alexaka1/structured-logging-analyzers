@@ -55,6 +55,7 @@ public sealed class DetectionTests
     [Theory]
     [InlineData("""logger.ConditionalDebug(ex, "Order {|AASL0009:{orderId}|} failed", id);""")]
     [InlineData("""logger.ConditionalDebug(ex, "Order {|AASL0009:{orderId}|} failed", 1);""")]
+    [InlineData("""logger.ConditionalDebug(ex, "Order {|AASL0009:{orderId}|} failed", args: id);""")]
     [InlineData("""logger.ConditionalTrace("Order {|AASL0009:{orderId}|} failed", values);""")]
     public Task NLog_extension_calls_with_a_value_are_checked(string statement) => AnalyzerTestHost.VerifyAsync(
         $$"""
