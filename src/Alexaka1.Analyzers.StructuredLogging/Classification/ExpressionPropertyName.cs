@@ -31,14 +31,7 @@ internal static class ExpressionPropertyName
             raw = parts[parts.Count - 1];
         }
 
-        var suggested = PropertyNaming.SuggestFromExpression(raw, style);
-        return string.IsNullOrEmpty(suggested) || IsPositionalName(suggested) ? null : suggested;
-    }
-
-    public static string Fallback(PropertyNamingStyle style)
-    {
-        var suggested = PropertyNaming.SuggestFromExpression("Value", style);
-        return string.IsNullOrEmpty(suggested) ? "Value" : suggested;
+        return PropertyNaming.SuggestFromExpression(raw, style);
     }
 
     public static string? Uniquify(string name, HashSet<string> used)
@@ -170,9 +163,6 @@ internal static class ExpressionPropertyName
             case ObjectCreationExpressionSyntax creation:
                 AddTypeName(creation.Type, parts);
                 break;
-            case ThisExpressionSyntax:
-            case BaseExpressionSyntax:
-                break;
         }
     }
 
@@ -183,14 +173,11 @@ internal static class ExpressionPropertyName
     {
         switch (type)
         {
-            case IdentifierNameSyntax identifier:
-                parts.Add(identifier.Identifier.ValueText);
+            case SimpleNameSyntax name:
+                parts.Add(name.Identifier.ValueText);
                 break;
             case QualifiedNameSyntax qualified:
                 AddTypeName(qualified.Right, parts);
-                break;
-            case GenericNameSyntax generic:
-                parts.Add(generic.Identifier.ValueText);
                 break;
             case AliasQualifiedNameSyntax alias:
                 AddTypeName(alias.Name, parts);
@@ -199,12 +186,7 @@ internal static class ExpressionPropertyName
                 AddTypeName(nullable.ElementType, parts);
                 break;
             default:
-                var text = type.ToString();
-                if (!string.IsNullOrEmpty(text))
-                {
-                    parts.Add(text);
-                }
-
+                parts.Add(type.ToString());
                 break;
         }
     }

@@ -48,12 +48,7 @@ internal sealed class UsingAliasCache
             foreach (var tree in _compilation.SyntaxTrees)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (tree.GetRoot(cancellationToken) is not CompilationUnitSyntax root)
-                {
-                    continue;
-                }
-
-                foreach (var usingDirective in root.Usings)
+                foreach (var usingDirective in tree.GetCompilationUnitRoot(cancellationToken).Usings)
                 {
                     if (usingDirective.Alias is not null &&
                         usingDirective.GlobalKeyword.IsKind(SyntaxKind.GlobalKeyword))
@@ -75,11 +70,7 @@ internal sealed class UsingAliasCache
         ImmutableHashSet<string> globalAliases,
         CancellationToken cancellationToken)
     {
-        if (tree.GetRoot(cancellationToken) is not CompilationUnitSyntax root)
-        {
-            return globalAliases;
-        }
-
+        var root = tree.GetCompilationUnitRoot(cancellationToken);
         ImmutableHashSet<string>.Builder? builder = null;
         CollectAliases(root.Usings, globalAliases, ref builder);
         CollectNamespaceAliases(root.Members, globalAliases, ref builder, cancellationToken);
@@ -209,8 +200,10 @@ internal static class SyntaxFilters
             return true;
         }
 
-        return typeArguments is { Arguments.Count: 1 } &&
-               GetInvokedSimpleName(invocation)?.Identifier.ValueText == "ForContext";
+        return typeArguments is
+        {
+            Arguments.Count: 1, Parent: GenericNameSyntax { Identifier.ValueText: "ForContext" }
+        };
     }
 
     public static bool IsSimpleLiteralThatCannotBeExceptionOrComplex(ExpressionSyntax expression) =>
@@ -240,16 +233,5 @@ internal static class SyntaxFilters
         return expression is LiteralExpressionSyntax literal &&
                !literal.IsKind(SyntaxKind.DefaultLiteralExpression) &&
                (allowNull || !literal.IsKind(SyntaxKind.NullLiteralExpression));
-    }
-
-    private static SimpleNameSyntax? GetInvokedSimpleName(InvocationExpressionSyntax invocation)
-    {
-        return invocation.Expression switch
-        {
-            SimpleNameSyntax simple => simple,
-            MemberAccessExpressionSyntax member => member.Name,
-            MemberBindingExpressionSyntax binding => binding.Name,
-            _ => null
-        };
     }
 }

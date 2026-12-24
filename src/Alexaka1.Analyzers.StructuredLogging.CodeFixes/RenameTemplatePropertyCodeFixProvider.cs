@@ -66,9 +66,7 @@ public sealed class RenameTemplatePropertyCodeFixProvider : CodeFixProvider
                     LeafEquivalenceKey),
                 diagnostic);
 
-            if (diagnostic.Properties.TryGetValue(FixProperties.QualifiedSuggestedName, out var qualified) &&
-                !string.IsNullOrEmpty(qualified) &&
-                !string.Equals(qualified, suggested, StringComparison.Ordinal))
+            if (diagnostic.Properties.TryGetValue(FixProperties.QualifiedSuggestedName, out var qualified))
             {
                 context.RegisterCodeFix(
                     CodeAction.Create(

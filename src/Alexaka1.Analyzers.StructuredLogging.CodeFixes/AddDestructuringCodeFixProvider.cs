@@ -20,12 +20,6 @@ public sealed class AddDestructuringCodeFixProvider : CodeFixProvider
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
-        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
-        if (root is null)
-        {
-            return;
-        }
-
         foreach (var diagnostic in context.Diagnostics)
         {
             if (await ResolveInsertPositionAsync(context.Document, diagnostic, context.CancellationToken)
@@ -66,16 +60,12 @@ public sealed class AddDestructuringCodeFixProvider : CodeFixProvider
             var mapped =
                 await TryMapContainingTemplateAsync(document, diagnostic.Location.SourceSpan, cancellationToken)
                     .ConfigureAwait(false);
-            if (mapped is null || !mapped.AllowRewrite)
+            if (mapped is null)
             {
                 return null;
             }
 
-            var source = mapped.TryGetSourceStart(logicalIndex);
-            if (source is not null)
-            {
-                return source;
-            }
+            return mapped.TryGetSourceStart(logicalIndex);
         }
 
         return null;

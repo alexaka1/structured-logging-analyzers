@@ -3,19 +3,6 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Alexaka1.Analyzers.StructuredLogging.Recognition;
 
-internal readonly struct LoggerMessageTemplate
-{
-    public LoggerMessageTemplate(AttributeSyntax attribute, ExpressionSyntax? expression)
-    {
-        Attribute = attribute;
-        Expression = expression;
-    }
-
-    public AttributeSyntax Attribute { get; }
-
-    public ExpressionSyntax? Expression { get; }
-}
-
 internal static class LoggerMessageAttributeReader
 {
     public static bool TryFindAttributeForDeclaration(
@@ -102,7 +89,7 @@ internal static class LoggerMessageAttributeReader
             return true;
         }
 
-        if (constant.Kind == TypedConstantKind.Primitive && constant.Value is string text)
+        if (constant.Value is string text)
         {
             message = text;
             return true;
@@ -112,22 +99,7 @@ internal static class LoggerMessageAttributeReader
         return false;
     }
 
-    public static bool TryCreateTemplate(
-        AttributeData attribute,
-        CancellationToken cancellationToken,
-        out LoggerMessageTemplate template)
-    {
-        if (attribute.ApplicationSyntaxReference?.GetSyntax(cancellationToken) is not AttributeSyntax syntax)
-        {
-            template = default;
-            return false;
-        }
-
-        template = new LoggerMessageTemplate(syntax, FindMessageExpression(attribute, syntax));
-        return true;
-    }
-
-    private static ExpressionSyntax? FindMessageExpression(AttributeData data, AttributeSyntax syntax)
+    public static ExpressionSyntax? FindMessageExpression(AttributeData data, AttributeSyntax syntax)
     {
         if (syntax.ArgumentList is null)
         {
@@ -186,22 +158,7 @@ internal static class LoggerMessageAttributeReader
                 continue;
             }
 
-            if (argument.NameColon is not null)
-            {
-                var name = argument.NameColon.Name.Identifier.ValueText;
-                for (var i = 0; i < ctor.Parameters.Length; i++)
-                {
-                    if (ctor.Parameters[i].Name == name && positional <= i)
-                    {
-                        positional = i + 1;
-                        break;
-                    }
-                }
-
-                continue;
-            }
-
-            if (positional == messageIndex)
+            if (argument.NameColon is null && positional == messageIndex)
             {
                 return argument.Expression;
             }

@@ -77,7 +77,7 @@ internal static class PropertyNaming
         var builder = new StringBuilder();
         for (var i = 0; i < words.Count; i++)
         {
-            AppendCased(builder, words[i], upperFirst: true);
+            AppendCased(builder, words[i]);
         }
 
         return builder.ToString();
@@ -106,7 +106,6 @@ internal static class PropertyNaming
 
         var builder = new StringBuilder(propertyName.Length);
         var segmentStart = 0;
-        var wroteSegment = false;
         for (var i = 0; i <= propertyName.Length; i++)
         {
             if (i < propertyName.Length && propertyName[i] != '.')
@@ -120,20 +119,19 @@ internal static class PropertyNaming
                 var words = SplitWords(propertyName.Substring(segmentStart, length), asciiOnly: true);
                 if (words.Count > 0)
                 {
-                    if (wroteSegment)
+                    if (builder.Length > 0)
                     {
                         builder.Append('.');
                     }
 
                     builder.Append(Join(words, '_'));
-                    wroteSegment = true;
                 }
             }
 
             segmentStart = i + 1;
         }
 
-        return builder.Length == 0 ? propertyName : builder.ToString();
+        return builder.ToString();
     }
 
     private static bool IsSemanticConventionName(string name)
@@ -285,14 +283,9 @@ internal static class PropertyNaming
         return builder.ToString();
     }
 
-    private static void AppendCased(StringBuilder builder, string word, bool upperFirst)
+    private static void AppendCased(StringBuilder builder, string word)
     {
-        if (word.Length == 0)
-        {
-            return;
-        }
-
-        builder.Append(upperFirst ? char.ToUpperInvariant(word[0]) : char.ToLowerInvariant(word[0]));
+        builder.Append(char.ToUpperInvariant(word[0]));
         for (var i = 1; i < word.Length; i++)
         {
             builder.Append(char.ToLowerInvariant(word[i]));
@@ -333,7 +326,7 @@ internal static class PropertyNaming
                 var lowerToUpper = char.IsLower(prev) && char.IsUpper(c);
                 var digitToUpper = char.IsDigit(prev) && char.IsUpper(c);
                 var acronymBoundary =
-                    char.IsUpper(prev) && char.IsUpper(c) && char.IsLetter(next) && char.IsLower(next) &&
+                    char.IsUpper(prev) && char.IsUpper(c) && char.IsLower(next) &&
                     !IsPluralAcronymEnd(name, i + 1);
                 if (lowerToUpper || digitToUpper || acronymBoundary)
                 {

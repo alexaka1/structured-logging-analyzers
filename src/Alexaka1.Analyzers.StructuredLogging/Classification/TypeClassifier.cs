@@ -95,22 +95,20 @@ internal static class TypeClassifier
         return false;
     }
 
-    // Serilog logs reflection members and delegates as scalars even with `@`.
+    // Serilog logs reflection members as scalars even with `@`.
     private static bool IsSerilogScalarClass(ITypeSymbol type) =>
-        type.SpecialType is SpecialType.System_Delegate or SpecialType.System_MulticastDelegate ||
-        (type.Name == "MemberInfo" &&
-         type.ContainingNamespace is
-         {
-             Name: "Reflection",
-             ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }
-         });
+        type.Name == "MemberInfo" &&
+        type.ContainingNamespace is
+        {
+            Name: "Reflection",
+            ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }
+        };
 
     private static bool TryGetEnumerableElement(ITypeSymbol type, out ITypeSymbol element)
     {
         element = null!;
         if (type is INamedTypeSymbol named &&
-            named.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T &&
-            named.TypeArguments.Length == 1)
+            named.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)
         {
             element = named.TypeArguments[0];
             return true;
@@ -118,8 +116,7 @@ internal static class TypeClassifier
 
         foreach (var iface in type.AllInterfaces)
         {
-            if (iface.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T &&
-                iface.TypeArguments.Length == 1)
+            if (iface.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)
             {
                 element = iface.TypeArguments[0];
                 return true;

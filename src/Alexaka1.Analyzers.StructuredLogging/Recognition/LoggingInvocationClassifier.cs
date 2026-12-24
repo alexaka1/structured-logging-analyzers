@@ -42,7 +42,7 @@ internal sealed class LoggingInvocationClassifier
     }
 
     public TemplateDialect GetDialect(IMethodSymbol method) =>
-        IsNLogType(method.ContainingType) || (!SupportsDestructuringOperator(method) && !IsZLogger(method))
+        IsNLogType(method.ContainingType) || !SupportsDestructuringOperator(method)
             ? TemplateDialect.MicrosoftOrNLog
             : TemplateDialect.Serilog;
 
@@ -286,7 +286,7 @@ internal sealed class LoggingInvocationClassifier
 
     private bool ResolveSupportsDestructuringOperator(IMethodSymbol method)
     {
-        if (IsMicrosoftLoggerExtensions(method) || IsZLogger(method))
+        if (IsMicrosoftLoggerExtensions(method))
         {
             return false;
         }

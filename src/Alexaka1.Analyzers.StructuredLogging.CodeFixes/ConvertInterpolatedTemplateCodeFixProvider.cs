@@ -299,7 +299,7 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
 
                     var name = ExpressionPropertyName.Uniquify(
                         ExpressionPropertyName.TrySuggest(interpolation.Expression, style, nameKind)
-                        ?? ExpressionPropertyName.Fallback(style),
+                        ?? PropertyNaming.Suggest("Value", style),
                         used);
                     if (name is null)
                     {
