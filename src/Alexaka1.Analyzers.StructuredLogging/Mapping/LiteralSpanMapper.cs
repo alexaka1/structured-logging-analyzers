@@ -317,8 +317,9 @@ internal static class LiteralSpanMapper
         }
 
         var values = new StringBuilder();
-        foreach (InterpolatedStringTextSyntax text in interpolated.Contents)
+        foreach (var content in interpolated.Contents)
         {
+            var text = (InterpolatedStringTextSyntax)content;
             if (!TryMapInterpolatedText(interpolated, text.TextToken, out var value, out var map))
             {
                 return false;
