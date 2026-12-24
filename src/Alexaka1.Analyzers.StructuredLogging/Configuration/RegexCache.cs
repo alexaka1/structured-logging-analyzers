@@ -56,7 +56,11 @@ internal sealed class RegexCache
                 return false;
             }
 
-            var result = _results.GetOrAdd(propertyName, name => Match(regex, name));
+            if (!_results.TryGetValue(propertyName, out var result))
+            {
+                result = _results.GetOrAdd(propertyName, Match(regex, propertyName));
+            }
+
             return Volatile.Read(ref _regex) is not null && result;
         }
 

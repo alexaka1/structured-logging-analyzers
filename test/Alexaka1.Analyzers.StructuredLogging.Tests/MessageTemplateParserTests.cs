@@ -33,7 +33,7 @@ public sealed class MessageTemplateParserTests
         Assert.Equal("Name", hole.PropertyName);
         Assert.Equal(DestructuringKind.Default, hole.Destructuring);
         Assert.Equal(6, hole.StartIndex);
-        Assert.Equal("{Name}", hole.RawText);
+        Assert.Equal("{Name}".Length, hole.Length);
         Assert.False(hole.IsPositional);
     }
 
@@ -161,7 +161,7 @@ public sealed class MessageTemplateParserTests
         var parsed = MessageTemplateParser.Parse(template, TemplateDialect.Serilog);
         var hole = Assert.Single(parsed.NamedProperties!);
         Assert.Equal("Good", hole.PropertyName);
-        Assert.Equal("{Good}", hole.RawText);
+        Assert.Equal("{Good}".Length, hole.Length);
         Assert.Equal(holeStart, hole.StartIndex);
         Assert.Equal(holeStart + 1, hole.NameStartIndex);
         Assert.Equal(4, hole.NameLength);

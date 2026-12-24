@@ -253,8 +253,8 @@ A logger meant for another object is not a mismatch. These are skipped:
 ## Parser
 
 The analyzer parses each recognized constant template once from its logical
-string value. The shared result records each hole's name, raw text, logical
-offsets, destructuring hint, alignment, format, and positional classification.
+string value. The shared result records each hole's name, logical offsets,
+length, destructuring hint, alignment, format, and positional classification.
 Independent rules inspect that result. See [PROVENANCE.md](../PROVENANCE.md) for
 implementation lineage.
 

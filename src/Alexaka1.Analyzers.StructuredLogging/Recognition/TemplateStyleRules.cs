@@ -83,18 +83,12 @@ internal static class TemplateStyleRules
             var leaf = leafNames?[i];
             if (!string.IsNullOrEmpty(leaf))
             {
-                properties = ImmutableDictionary<string, string?>.Empty
-                    .Add(FixProperties.SuggestedName, leaf)
-                    .Add(FixProperties.PropertyName, hole.PropertyName)
-                    .Add(FixProperties.NameLogicalStart, hole.NameStartIndex.ToString(CultureInfo.InvariantCulture))
-                    .Add(FixProperties.NameLogicalLength, hole.NameLength.ToString(CultureInfo.InvariantCulture))
-                    .Add(FixProperties.AllowRewrite, "true");
                 var qualified = qualifiedNames?[i];
-                if (!string.IsNullOrEmpty(qualified) &&
-                    !string.Equals(qualified, leaf, StringComparison.Ordinal))
-                {
-                    properties = properties.Add(FixProperties.QualifiedSuggestedName, qualified);
-                }
+                properties = RenameProperties(
+                    hole,
+                    leaf!,
+                    allowRewrite: true,
+                    string.IsNullOrEmpty(qualified) || qualified == leaf ? null : qualified);
             }
 
             ReportHole(context, map, hole, Descriptors.PositionalPropertyUsed, properties);
@@ -207,6 +201,22 @@ internal static class TemplateStyleRules
             properties));
     }
 
+    public static bool HasDuplicateNames(PropertyHole[] named)
+    {
+        for (var i = 0; i < named.Length; i++)
+        {
+            for (var j = i + 1; j < named.Length; j++)
+            {
+                if (named[i].PropertyName == named[j].PropertyName)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static void AnalyzeDuplicates(
         SyntaxNodeAnalysisContext context,
         ref TemplateTarget target,
@@ -300,18 +310,27 @@ internal static class TemplateStyleRules
             return null;
         }
 
-        var properties = ImmutableDictionary<string, string?>.Empty
-            .Add(FixProperties.SuggestedName, leaf)
-            .Add(FixProperties.PropertyName, hole.PropertyName)
-            .Add(FixProperties.NameLogicalStart, hole.NameStartIndex.ToString(CultureInfo.InvariantCulture))
-            .Add(FixProperties.NameLogicalLength, hole.NameLength.ToString(CultureInfo.InvariantCulture))
-            .Add(FixProperties.AllowRewrite, "true");
+        return RenameProperties(hole, leaf, allowRewrite: true, qualified);
+    }
+
+    private static ImmutableDictionary<string, string?> RenameProperties(
+        PropertyHole hole,
+        string suggested,
+        bool allowRewrite,
+        string? qualified = null)
+    {
+        var properties = ImmutableDictionary.CreateBuilder<string, string?>();
+        properties.Add(FixProperties.SuggestedName, suggested);
+        properties.Add(FixProperties.PropertyName, hole.PropertyName);
+        properties.Add(FixProperties.NameLogicalStart, hole.NameStartIndex.ToString(CultureInfo.InvariantCulture));
+        properties.Add(FixProperties.NameLogicalLength, hole.NameLength.ToString(CultureInfo.InvariantCulture));
+        properties.Add(FixProperties.AllowRewrite, allowRewrite ? "true" : "false");
         if (qualified is not null)
         {
-            properties = properties.Add(FixProperties.QualifiedSuggestedName, qualified);
+            properties.Add(FixProperties.QualifiedSuggestedName, qualified);
         }
 
-        return properties;
+        return properties.ToImmutable();
     }
 
     private static void SuggestDuplicateNames(
@@ -425,20 +444,15 @@ internal static class TemplateStyleRules
                 allowRewrite = target.ResolveAllowRewrite(context.CancellationToken) && map.AllowRewrite;
             }
 
-            suggestions ??= Array.ConvertAll(named, other => PropertyNaming.Suggest(other.PropertyName, style));
-            var properties = ImmutableDictionary<string, string?>.Empty
-                .Add(FixProperties.SuggestedName, suggested)
-                .Add(FixProperties.PropertyName, hole.PropertyName)
-                .Add(FixProperties.NameLogicalStart, hole.NameStartIndex.ToString(CultureInfo.InvariantCulture))
-                .Add(FixProperties.NameLogicalLength, hole.NameLength.ToString(CultureInfo.InvariantCulture))
-                .Add(FixProperties.AllowRewrite,
-                    allowRewrite &&
-                    hole.BindsArgument &&
-                    !ContainsWhitespace(hole.PropertyName) &&
-                    !MergesWithAnotherHole(named, suggestions, hole.PropertyName, suggested) &&
-                    target.CanRename(hole.PropertyName, suggested)
-                        ? "true"
-                        : "false");
+            suggestions ??= SuggestAll(named, style);
+            var properties = RenameProperties(
+                hole,
+                suggested,
+                allowRewrite &&
+                hole.BindsArgument &&
+                !ContainsWhitespace(hole.PropertyName) &&
+                !MergesWithAnotherHole(named, suggestions, hole.PropertyName, suggested) &&
+                target.CanRename(hole.PropertyName, suggested));
 
             context.ReportDiagnostic(Diagnostic.Create(
                 Descriptors.InconsistentTemplatePropertyNaming,
@@ -447,6 +461,18 @@ internal static class TemplateStyleRules
                 hole.PropertyName,
                 suggested));
         }
+    }
+
+    // Array.ConvertAll would need a closure over the style, which C# allocates even when every name is fine.
+    private static string[] SuggestAll(PropertyHole[] named, PropertyNamingStyle style)
+    {
+        var suggestions = new string[named.Length];
+        for (var i = 0; i < named.Length; i++)
+        {
+            suggestions[i] = PropertyNaming.Suggest(named[i].PropertyName, style);
+        }
+
+        return suggestions;
     }
 
     private static bool MergesWithAnotherHole(

@@ -9,7 +9,7 @@ namespace Alexaka1.Analyzers.StructuredLogging.Recognition;
 internal static class PropertyArgumentMapper
 {
     public static ExpressionSyntax?[] ArgumentsForNamedHoles(
-        IReadOnlyList<BoundTemplateArgument> arguments,
+        List<BoundTemplateArgument> arguments,
         BoundTemplateArgument template,
         PropertyHole[] holes)
     {
@@ -39,7 +39,7 @@ internal static class PropertyArgumentMapper
 
     /// <summary>True when the values are one opaque params array, whose elements are not visible in source.</summary>
     public static bool IsOpaqueParamsArray(
-        IReadOnlyList<BoundTemplateArgument> arguments,
+        List<BoundTemplateArgument> arguments,
         BoundTemplateArgument template) => IsOpaqueParamsArray(CollectLaterArguments(arguments, template));
 
     private static bool IsOpaqueParamsArray(List<BoundTemplateArgument> later) =>
@@ -49,7 +49,7 @@ internal static class PropertyArgumentMapper
         GetArrayElements(later[0].Expression).Count == 0;
 
     public static ExpressionSyntax?[] ArgumentsForPositionalNames(
-        IReadOnlyList<BoundTemplateArgument> arguments,
+        List<BoundTemplateArgument> arguments,
         BoundTemplateArgument template,
         int holeCount)
     {
@@ -69,7 +69,7 @@ internal static class PropertyArgumentMapper
     }
 
     public static int IndexOfArgument(
-        IReadOnlyList<BoundTemplateArgument> arguments,
+        List<BoundTemplateArgument> arguments,
         BoundTemplateArgument template,
         ArgumentSyntax targetArgument)
     {
@@ -86,26 +86,34 @@ internal static class PropertyArgumentMapper
     }
 
     private static List<BoundTemplateArgument> CollectLaterArguments(
-        IReadOnlyList<BoundTemplateArgument> arguments,
+        List<BoundTemplateArgument> arguments,
         BoundTemplateArgument template)
     {
-        var later = new List<BoundTemplateArgument>();
-        for (var i = 0; i < arguments.Count; i++)
+        var later = new List<BoundTemplateArgument>(arguments.Count);
+        foreach (var argument in arguments)
         {
-            var argument = arguments[i];
-            if (argument.Ordinal > template.Ordinal && IsTemplateValue(argument.Parameter))
+            if (argument.Ordinal <= template.Ordinal || !IsTemplateValue(argument.Parameter))
             {
-                later.Add(argument);
+                continue;
             }
+
+            // Only named arguments can be out of order.
+            var index = later.Count;
+            while (index > 0 && IsBefore(argument, later[index - 1]))
+            {
+                index--;
+            }
+
+            later.Insert(index, argument);
         }
 
-        later.Sort(static (a, b) =>
-        {
-            var ordinal = a.Ordinal.CompareTo(b.Ordinal);
-            return ordinal != 0 ? ordinal : a.Argument.SpanStart.CompareTo(b.Argument.SpanStart);
-        });
         return later;
     }
+
+    private static bool IsBefore(BoundTemplateArgument left, BoundTemplateArgument right) =>
+        left.Ordinal != right.Ordinal
+            ? left.Ordinal < right.Ordinal
+            : left.Argument.SpanStart < right.Argument.SpanStart;
 
     /// <summary>
     /// False for `eventId` in a wrapper such as `Audit(string template, int eventId, params object[] values)`.

@@ -238,7 +238,7 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
         CancellationToken cancellationToken)
     {
         var arguments = TemplateArgumentResolver.MapArguments(model, invocation, method, cancellationToken);
-        var templateOrdinal = arguments.Find(argument => argument.Argument == template).Ordinal;
+        var templateOrdinal = arguments.Find(argument => argument.Argument == template)?.Ordinal ?? 0;
         return arguments.Exists(argument => argument.Ordinal > templateOrdinal);
     }
 

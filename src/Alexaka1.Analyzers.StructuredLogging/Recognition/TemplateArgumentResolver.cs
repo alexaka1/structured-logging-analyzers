@@ -5,35 +5,24 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace Alexaka1.Analyzers.StructuredLogging.Recognition;
 
-internal readonly struct BoundTemplateArgument
+internal sealed class BoundTemplateArgument(
+    IParameterSymbol parameter,
+    ArgumentSyntax argument,
+    bool expandedParamsElement = false)
 {
-    public BoundTemplateArgument(
-        IParameterSymbol parameter,
-        ArgumentSyntax argument,
-        ExpressionSyntax expression,
-        int ordinal,
-        bool expandedParamsElement = false)
-    {
-        Parameter = parameter;
-        Argument = argument;
-        Expression = expression;
-        Ordinal = ordinal;
-        ExpandedParamsElement = expandedParamsElement;
-    }
+    public IParameterSymbol Parameter { get; } = parameter;
 
-    public IParameterSymbol Parameter { get; }
+    public ArgumentSyntax Argument { get; } = argument;
 
-    public ArgumentSyntax Argument { get; }
+    public ExpressionSyntax Expression { get; } = argument.Expression;
 
-    public ExpressionSyntax Expression { get; }
-
-    public int Ordinal { get; }
+    public int Ordinal { get; } = parameter.Ordinal;
 
     /// <summary>
     /// True when this argument was unpacked from a compiler-synthesized params array
     /// (MEL-style <c>LogInformation("{0}", orderId)</c>), not passed as the params array itself.
     /// </summary>
-    public bool ExpandedParamsElement { get; }
+    public bool ExpandedParamsElement { get; } = expandedParamsElement;
 }
 
 internal static class TemplateArgumentResolver
@@ -54,13 +43,18 @@ internal static class TemplateArgumentResolver
             out _);
     }
 
+    /// <remarks>
+    /// Pass <c>isResolved: true</c> when overload resolution chose the method. Its bound conversions then replace
+    /// the much slower <c>GetOperation</c>.
+    /// </remarks>
     public static BoundTemplateArgument? FindTemplate(
         SemanticModel model,
         InvocationExpressionSyntax invocation,
         IMethodSymbol method,
         string templateParameterName,
         CancellationToken cancellationToken,
-        out List<BoundTemplateArgument> arguments)
+        out List<BoundTemplateArgument> arguments,
+        bool isResolved = false)
     {
         if (FindParameter(method, templateParameterName) is null)
         {
@@ -68,7 +62,7 @@ internal static class TemplateArgumentResolver
             return null;
         }
 
-        arguments = MapArguments(model, invocation, method, cancellationToken);
+        arguments = MapArguments(model, invocation, method, cancellationToken, isResolved);
         foreach (var mapped in arguments)
         {
             if (mapped.Parameter.Name == templateParameterName)
@@ -84,7 +78,8 @@ internal static class TemplateArgumentResolver
         SemanticModel model,
         InvocationExpressionSyntax invocation,
         IMethodSymbol method,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool isResolved = false)
     {
         var arguments = invocation.ArgumentList.Arguments;
         var results = new List<BoundTemplateArgument>(arguments.Count);
@@ -117,44 +112,24 @@ internal static class TemplateArgumentResolver
             var lastParam = parameters[parameters.Length - 1];
             if (!lastParam.IsParams)
             {
-                var count = Math.Min(arguments.Count, parameters.Length);
-                for (var i = 0; i < count; i++)
-                {
-                    results.Add(new BoundTemplateArgument(
-                        parameters[i],
-                        arguments[i],
-                        arguments[i].Expression,
-                        parameters[i].Ordinal));
-                }
-
+                AddPositional(results, arguments, parameters, Math.Min(arguments.Count, parameters.Length));
                 return results;
             }
 
-            if (arguments.Count != parameters.Length ||
-                // Exactly one positional argument at the params position:
-                // non-null primitives/strings/anonymous objects cannot convert implicitly to an array params parameter.
-                (lastParam.Type.TypeKind == TypeKind.Array &&
-                 (SyntaxFilters.IsNonNullSimpleLiteral(arguments[parameters.Length - 1].Expression) ||
-                  arguments[parameters.Length - 1].Expression is AnonymousObjectCreationExpressionSyntax)))
+            var isExpanded = arguments.Count != parameters.Length
+                ? true
+                : IsExpandedParamsElement(
+                    model,
+                    arguments[parameters.Length - 1].Expression,
+                    lastParam,
+                    isResolved,
+                    cancellationToken);
+            if (isExpanded is { } expanded)
             {
-                var fixedCount = Math.Min(arguments.Count, parameters.Length - 1);
-                for (var i = 0; i < fixedCount; i++)
-                {
-                    results.Add(new BoundTemplateArgument(
-                        parameters[i],
-                        arguments[i],
-                        arguments[i].Expression,
-                        parameters[i].Ordinal));
-                }
-
+                AddPositional(results, arguments, parameters, Math.Min(arguments.Count, parameters.Length - 1));
                 for (var i = parameters.Length - 1; i < arguments.Count; i++)
                 {
-                    results.Add(new BoundTemplateArgument(
-                        lastParam,
-                        arguments[i],
-                        arguments[i].Expression,
-                        lastParam.Ordinal,
-                        expandedParamsElement: true));
+                    results.Add(new BoundTemplateArgument(lastParam, arguments[i], expanded));
                 }
 
                 return results;
@@ -189,11 +164,7 @@ internal static class TemplateArgumentResolver
                     continue;
                 }
 
-                results.Add(new BoundTemplateArgument(
-                    argumentOp.Parameter,
-                    argumentSyntax,
-                    argumentSyntax.Expression,
-                    argumentOp.Parameter.Ordinal));
+                results.Add(new BoundTemplateArgument(argumentOp.Parameter, argumentSyntax));
             }
 
             return results;
@@ -253,15 +224,59 @@ internal static class TemplateArgumentResolver
                 used.Add(parameter.Ordinal);
             }
 
-            results.Add(new BoundTemplateArgument(
-                parameter,
-                argument,
-                argument.Expression,
-                parameter.Ordinal,
-                expandedParamsElement));
+            results.Add(new BoundTemplateArgument(parameter, argument, expandedParamsElement));
         }
 
         return results;
+    }
+
+    private static void AddPositional(
+        List<BoundTemplateArgument> results,
+        SeparatedSyntaxList<ArgumentSyntax> arguments,
+        ImmutableArray<IParameterSymbol> parameters,
+        int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            results.Add(new BoundTemplateArgument(parameters[i], arguments[i]));
+        }
+    }
+
+    /// <summary>
+    /// Decides whether the only argument at the params position is an element or the array itself. Null when
+    /// only <see cref="IInvocationOperation" /> can tell, which costs an operation tree for the whole method body.
+    /// </summary>
+    private static bool? IsExpandedParamsElement(
+        SemanticModel model,
+        ExpressionSyntax expression,
+        IParameterSymbol parameter,
+        bool isResolved,
+        CancellationToken cancellationToken)
+    {
+        if (parameter.Type is not IArrayTypeSymbol array)
+        {
+            return null;
+        }
+
+        // Non-null primitives, strings and anonymous objects cannot convert implicitly to an array.
+        if (SyntaxFilters.IsNonNullSimpleLiteral(expression) ||
+            expression is AnonymousObjectCreationExpressionSyntax)
+        {
+            return true;
+        }
+
+        if (!isResolved)
+        {
+            return null;
+        }
+
+        var converted = model.GetTypeInfo(expression, cancellationToken).ConvertedType;
+        if (SymbolEqualityComparer.Default.Equals(converted, array.ElementType))
+        {
+            return true;
+        }
+
+        return SymbolEqualityComparer.Default.Equals(converted, array) ? false : null;
     }
 
     private static bool IsExplicitParamsArrayArgument(
@@ -302,7 +317,7 @@ internal static class TemplateArgumentResolver
         var expanded = new List<BoundTemplateArgument>();
         foreach (var element in elements)
         {
-            if (!TryBindExpandedElement(element, argumentOp.Parameter, argumentList, out var bound))
+            if (BindExpandedElement(element, argumentOp.Parameter, argumentList) is not { } bound)
             {
                 // Skipping a hole would shift later indexes onto the wrong arguments.
                 return;
@@ -314,27 +329,15 @@ internal static class TemplateArgumentResolver
         results.AddRange(expanded);
     }
 
-    private static bool TryBindExpandedElement(
+    private static BoundTemplateArgument? BindExpandedElement(
         IOperation element,
         IParameterSymbol parameter,
-        ArgumentListSyntax argumentList,
-        out BoundTemplateArgument bound)
+        ArgumentListSyntax argumentList)
     {
-        var expression = UnwrapExpression(element);
-        var argumentSyntax = expression?.FirstAncestorOrSelf<ArgumentSyntax>();
-        if (argumentSyntax is null || !ReferenceEquals(argumentSyntax.Parent, argumentList))
-        {
-            bound = default;
-            return false;
-        }
-
-        bound = new BoundTemplateArgument(
-            parameter,
-            argumentSyntax,
-            argumentSyntax.Expression,
-            parameter.Ordinal,
-            expandedParamsElement: true);
-        return true;
+        var argumentSyntax = UnwrapExpression(element)?.FirstAncestorOrSelf<ArgumentSyntax>();
+        return argumentSyntax is null || !ReferenceEquals(argumentSyntax.Parent, argumentList)
+            ? null
+            : new BoundTemplateArgument(parameter, argumentSyntax, expandedParamsElement: true);
     }
 
     private static ExpressionSyntax? UnwrapExpression(IOperation element)

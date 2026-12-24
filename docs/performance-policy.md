@@ -15,7 +15,9 @@ The analyzer must:
 
 - Enable concurrent execution.
 - Resolve known logging symbols and the core library assembly once per
-  compilation (`KnownSymbols`). Core-library methods bypass the template
+  compilation (`KnownSymbols`). Look them up through namespace symbols, which
+  the binder loads anyway. `IAssemblySymbol.NamespaceNames` enumerates every
+  type of every reference. Core-library methods bypass the template
   parameter-name cache.
 - When a known symbol resolves, symbol equality decides type recognition.
   Per-declaration type recognition must not format display strings; fallbacks
@@ -26,6 +28,10 @@ The analyzer must:
   `MessageTemplateFormatMethodAttribute` register none. Do not register
   syntax-tree, semantic-model, operation, or symbol actions.
 - Reject empty or unrelated invocations before template parsing.
+- Check the syntax of a node before any per-tree or per-compilation lookup.
+- Avoid `SemanticModel.GetOperation`. Its first call in a method builds the
+  operation tree of the whole body. The type of the bound conversion already
+  tells whether an argument is a `params` array or one of its elements.
 - Parse each recognized constant template once, then run independent rules
   on that parse.
 - Cache `.editorconfig` settings and semantic models used for cross-tree
@@ -56,7 +62,9 @@ An explicit `generated_code = false` opts a file back into analysis.
 runs that reference the full supported logging set. A compilation with only a
 source-declared `MessageTemplateFormatMethodAttribute` registers the invocation
 action. A compilation with neither that declaration nor a logging-library
-marker registers zero syntax-node actions.
+marker registers zero syntax-node actions. The .NET 11 framework contains
+`Microsoft.Extensions.Logging.Abstractions`, so projects that target it always
+register four.
 
 | Field | Required value | Why |
 |---|---|---|
@@ -100,8 +108,9 @@ window. Retune after SDK or Roslyn upgrades.
 | Gate | Input | Limits |
 |---|---|---|
 | Unrelated compilation | 4,000 `Console.WriteLine` calls | Wall clock under 20 s; analyzer execution under 500 ms; allocation delta vs control under 16 MiB; no AASL diagnostics |
-| No logging library | 4,000 `Console.WriteLine` calls and platform references only | Zero syntax-node actions; no AASL diagnostics |
+| No logging library | 4,000 `Console.WriteLine` calls and references without any logging assembly | Zero syntax-node actions; no AASL diagnostics |
 | Logging compilation | 500 Serilog `Information` calls with unique named holes | Wall clock under 20 s; analyzer execution under 500 ms; allocation delta vs control under 8 MiB; no AASL diagnostics |
+| Single-variable logging | 500 methods, each with one `LogInformation("Order {OrderId}", id)` between ordinary statements | Wall clock under 20 s; analyzer execution under 500 ms; allocation delta vs control under 15 MiB; no AASL diagnostics |
 | `[LoggerMessage]` constants | 480 methods, each with its own private `const` template, sized to leave headroom on shared CI runners | Warm analyzer execution under 100 ms; four-action telemetry shape; no AASL diagnostics |
 | Attributed methods | 3,000 methods with `[Obsolete]` plus one real `[LoggerMessage]` method | Wall clock under 20 s; warm analyzer execution under 500 ms; allocation delta vs control under 32 MiB; four-action telemetry shape; no AASL diagnostics |
 | Generic constructor parameters | 3,000 constructors taking `List<int>`, `int?`, and `IEnumerable<string>`, plus one matching `ILogger<T>` constructor | Wall clock under 20 s; warm analyzer execution under 100 ms; allocation delta vs control under 80 MiB; four-action telemetry shape; no AASL diagnostics |

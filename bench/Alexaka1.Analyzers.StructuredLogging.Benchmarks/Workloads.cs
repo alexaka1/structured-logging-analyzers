@@ -33,6 +33,7 @@ internal static class Workloads
         "Constructors_3k",
         "LoggerMessageConst_480",
         "Logging_500_Clean",
+        "Logging_500_Variables",
         "Logging_550_Diagnostics",
         "Project_16Files"
     ];
@@ -64,6 +65,8 @@ internal static class Workloads
             "LoggerMessageConst_480" => SingleFile(name, CreateLoggerMessageConstantSource(480),
                 LoggingReferences.Value, 4, false),
             "Logging_500_Clean" => SingleFile(name, CreateCleanLoggingSource(500), LoggingReferences.Value, 4, false),
+            "Logging_500_Variables" => SingleFile(name, CreateVariableLoggingSource(500), LoggingReferences.Value, 4,
+                false),
             "Logging_550_Diagnostics" => SingleFile(name, CreateDiagnosticLoggingSource(550), LoggingReferences.Value,
                 4, true),
             "Project_16Files" => CreateProject(name, 16),
@@ -349,6 +352,46 @@ internal static class Workloads
         }
 
         builder.AppendLine("}}");
+        return builder.ToString();
+    }
+
+    // Literal arguments take syntax-only shortcuts, so the clean workload does not cover typical calls.
+    private static string CreateVariableLoggingSource(int statementCount)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("using System;");
+        builder.AppendLine("using Microsoft.Extensions.Logging;");
+        builder.AppendLine("public sealed class Orders {");
+        for (var i = 0; i < statementCount; i++)
+        {
+            if (i % 5 == 0)
+            {
+                if (i > 0)
+                {
+                    builder.AppendLine("return total; }");
+                }
+
+                builder.Append("public int Run").Append(i / 5)
+                    .AppendLine(
+                        "(Serilog.ILogger serilog, ILogger<Orders> mel, NLog.Logger nlog, Exception ex, int orderId, string region) {");
+                builder.AppendLine("var total = 0; var started = DateTime.UtcNow;");
+                builder.AppendLine(
+                    "foreach (var part in region.Split(',')) { total += part.Trim().Length + orderId; }");
+                builder.AppendLine(
+                    "if (string.IsNullOrEmpty(region)) { throw new ArgumentException(nameof(region)); }");
+            }
+
+            builder.AppendLine((i % 5) switch
+            {
+                0 => "mel.LogInformation(\"Order {OrderId} received\", orderId);",
+                1 => "mel.LogError(ex, \"Order {OrderId} failed in {Region}\", orderId, region);",
+                2 => "serilog.Information(\"Order {OrderId} from {Region}\", orderId, region.ToUpperInvariant());",
+                3 => "nlog.Info(\"Order {OrderId} queued\", orderId);",
+                _ => "mel.LogDebug(\"Order took {Elapsed}\", DateTime.UtcNow - started);"
+            });
+        }
+
+        builder.AppendLine("return total; }}");
         return builder.ToString();
     }
 
