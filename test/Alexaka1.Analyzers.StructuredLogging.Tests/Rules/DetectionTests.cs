@@ -630,4 +630,107 @@ public sealed class DetectionTests
               {{type}}
               """,
             requireSuccessfulCompilation: true);
+
+    [Theory]
+    [InlineData("Other", "new Other(_log)")]
+    [InlineData("Other", "new @Other(_log)")]
+    [InlineData("Other", "new \\u004Fther(_log)")]
+    [InlineData("Other", "new Other(_log) { }")]
+    [InlineData("Other", "new App.Other(_log)")]
+    [InlineData("Other", "new global::App.Other(_log)")]
+    [InlineData("Other", "new AppAlias::Other(_log)")]
+    [InlineData("Other", "new AppAlias.Other(_log)")]
+    [InlineData("Other", "new FileAlias(_log)")]
+    [InlineData("Other", "new @FileAlias(_log)")]
+    [InlineData("Other", "new NamespaceAlias(_log)")]
+    [InlineData("Other", "new GlobalAlias(_log)")]
+    [InlineData("Other", "(Other)new(_log)")]
+    [InlineData("Other.Nested", "new Other.Nested(_log)")]
+    [InlineData("Other.Nested", "new FileAlias.Nested(_log)")]
+    [InlineData("Other.Nested", "new NestedAlias(_log)")]
+    [InlineData("Generic<int>", "new Generic<int>(_log)")]
+    [InlineData("Generic<int>", "new App.Generic<int>(_log)")]
+    [InlineData("Generic<int>", "new GenericAlias(_log)")]
+    [InlineData("Generic<int>.Nested", "new Generic<int>.Nested(_log)")]
+    public Task Logger_passed_to_a_created_object_in_another_file_is_not_a_mismatch(string category, string creation) =>
+        AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using Microsoft.Extensions.Logging;
+              namespace App
+              {
+                  public partial class S
+                  {
+                      private readonly ILogger<{{category}}> _log;
+                      public S(ILogger<{{category}}> log) => _log = log;
+                  }
+                  public class Other
+                  {
+                      public Other(ILogger<Other> log) { }
+                      public class Nested { public Nested(ILogger<Nested> log) { } }
+                  }
+                  public class Generic<T>
+                  {
+                      public Generic(ILogger<Generic<T>> log) { }
+                      public class Nested { public Nested(ILogger<Nested> log) { } }
+                  }
+              }
+              """,
+            additionalSources:
+            [
+                ("/0/Global.cs", "global using GlobalAlias = App.Other;"),
+                (
+                    "/0/S.Create.cs",
+                    $$"""
+                      using AppAlias = App;
+                      using FileAlias = App.Other;
+                      using NestedAlias = App.Other.Nested;
+                      using GenericAlias = App.Generic<int>;
+                      namespace App
+                      {
+                          using NamespaceAlias = Other;
+                          public partial class S
+                          {
+                              public object Unrelated() => new System.Uri("https://example.com");
+                              public object Create() => {{creation}};
+                          }
+                      }
+                      """
+                )
+            ],
+            requireSuccessfulCompilation: true);
+
+    // The code does not compile, but the created type is known, as it is while someone is still typing.
+    [Theory]
+    [InlineData("nint", "new nint(log)")]
+    [InlineData("nuint", "new nuint(log)")]
+    [InlineData("nint", "new System.IntPtr(log)")]
+    [InlineData("System.IntPtr", "new nint(log)")]
+    [InlineData("string", "new string(log)")]
+    [InlineData("string", "new System.String(log)")]
+    [InlineData("int?", "new int?(log)")]
+    [InlineData("int?", "new System.Nullable<int>(log)")]
+    [InlineData("Other", "new Other(log, )")]
+    public Task Logger_passed_to_an_unfinished_creation_is_not_a_mismatch(string category, string creation) =>
+        AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using Microsoft.Extensions.Logging;
+              class Other { public Other(ILogger<Other> log, int id) { } }
+              class S(ILogger<{{category}}> log) { object Create() => {{creation}}; }
+              """);
+
+    [Theory]
+    [InlineData("new Unrelated(log)")]
+    [InlineData("new Alias(log)")]
+    [InlineData("new Elsewhere.Other(log)")]
+    public Task Logger_passed_to_an_object_of_another_type_is_a_mismatch(string creation) =>
+        AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using Microsoft.Extensions.Logging;
+              using Alias = Unrelated;
+              class Other { }
+              class Unrelated { public Unrelated(object log) { } }
+              namespace Elsewhere { class Other { public Other(object log) { } } }
+              class S({|AASL0004:ILogger<Other>|} log) { object Create() => {{creation}}; }
+              """,
+            requireSuccessfulCompilation: true);
 }

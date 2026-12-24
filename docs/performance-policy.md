@@ -29,6 +29,9 @@ The analyzer must:
   syntax-tree, semantic-model, operation, or symbol actions.
 - Reject empty or unrelated invocations before template parsing.
 - Check the syntax of a node before any per-tree or per-compilation lookup.
+- Compare names in syntax before asking for the type of an expression in
+  another member or file. The question binds the whole body around it, which
+  an editor request for one document would not do otherwise.
 - Avoid `SemanticModel.GetOperation`. Its first call in a method builds the
   operation tree of the whole body. The type of the bound conversion already
   tells whether an argument is a `params` array or one of its elements.
@@ -114,6 +117,7 @@ window. Retune after SDK or Roslyn upgrades.
 | `[LoggerMessage]` constants | 480 methods, each with its own private `const` template, sized to leave headroom on shared CI runners | Warm analyzer execution under 100 ms; four-action telemetry shape; no AASL diagnostics |
 | Attributed methods | 3,000 methods with `[Obsolete]` plus one real `[LoggerMessage]` method | Wall clock under 20 s; warm analyzer execution under 500 ms; allocation delta vs control under 32 MiB; four-action telemetry shape; no AASL diagnostics |
 | Generic constructor parameters | 3,000 constructors taking `List<int>`, `int?`, and `IEnumerable<string>`, plus one matching `ILogger<T>` constructor | Wall clock under 20 s; warm analyzer execution under 100 ms; allocation delta vs control under 80 MiB; four-action telemetry shape; no AASL diagnostics |
+| Partial type | One document with a mismatched `ILogger<T>` constructor; another file of the same type has 400 methods that each create an unrelated object | Wall clock under 20 s; warm analyzer execution under 500 ms; allocation delta vs control under 8 MiB; four-action telemetry shape; one `AASL0004` |
 | Cold / warm telemetry | 200 logging calls, two consecutive analyses | Concurrent + action shape; execution under 500 ms each; no AASL diagnostics |
 | Concurrent determinism | 8 parallel analyses vs one sequential run | Same ordered diagnostic keys; telemetry shape on every run |
 | Multi-file global aliases | 16 files using cross-file `global using` aliases for `ILogger<T>` and `[LoggerMessage]`, 4 parallel analyses vs one sequential run | Same ordered `AASL0004`, `AASL0009`, and `AASL0011` diagnostics; execution under 500 ms; telemetry shape on every run |
