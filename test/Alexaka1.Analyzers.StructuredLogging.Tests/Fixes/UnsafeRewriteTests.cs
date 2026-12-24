@@ -279,7 +279,7 @@ public sealed class UnsafeRewriteTests
     [InlineData("""Tagged("Failed {Ex}", "db", {|AASL0005:ex|});""", """Tagged(ex, "Failed", "db");""")]
     [InlineData("""Tagged("{Ex} {Id}", "db", {|AASL0005:ex|}, id);""", """Tagged(ex, "{Id}", "db", id);""")]
     [InlineData("mel.LogError(\"Failed {Op} {Ex}\", id,\n    // why\n    {|AASL0005:ex|});",
-        "mel.LogError(    // why\n    ex, \"Failed {Op}\", id);")]
+        "mel.LogError(// why\n    ex, \"Failed {Op}\", id);")]
     [InlineData("""const string Message = "Failed {Ex}"; Log.Error(Message, {|AASL0005:ex|});""", null)]
     [InlineData("""Log.Error("{A} {Ex}", Next() + 1, {|AASL0005:Make()|});""", null)]
     [InlineData(
