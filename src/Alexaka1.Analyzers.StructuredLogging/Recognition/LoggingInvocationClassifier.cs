@@ -103,10 +103,15 @@ internal sealed class LoggingInvocationClassifier
 
     private bool IsSerilogLoggerOrLog(INamedTypeSymbol containing)
     {
+        // By name, because a project can declare its own `Serilog.Log` next to the real one.
+        if (IsSerilogType(containing, "Log"))
+        {
+            return true;
+        }
+
         if (_known.SerilogLogger is { } logger)
         {
-            if (SymbolEqualityComparer.Default.Equals(containing, logger) ||
-                SymbolEqualityComparer.Default.Equals(containing, _known.SerilogLog))
+            if (SymbolEqualityComparer.Default.Equals(containing, logger))
             {
                 return true;
             }
@@ -122,7 +127,7 @@ internal sealed class LoggingInvocationClassifier
             return false;
         }
 
-        if (IsSerilogType(containing, "ILogger") || IsSerilogType(containing, "Log"))
+        if (IsSerilogType(containing, "ILogger"))
         {
             return true;
         }
