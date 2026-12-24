@@ -15,18 +15,19 @@ namespace Alexaka1.Analyzers.StructuredLogging.CodeFixes;
 [Shared]
 public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
 {
-    private static readonly SyntaxAnnotation InvocationAnnotation = new("AASL0005.invocation");
+    private const string EquivalenceKey = nameof(MoveExceptionArgumentCodeFixProvider);
+
+    private static readonly InvocationFixAllProvider FixAll = new(FindRewrite);
 
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(DiagnosticIds.ExceptionPassedAsTemplateArgument);
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override FixAllProvider GetFixAllProvider() => FixAll;
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
-        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
         var model = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
-        if (root is null || model is null)
+        if (model is null)
         {
             return;
         }
@@ -35,7 +36,10 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         var classifier = new LoggingInvocationClassifier(known);
         foreach (var diagnostic in context.Diagnostics)
         {
-            if (GetFixCandidate(root, model, known, classifier, diagnostic, context.CancellationToken) is not { } fix)
+            if (FindRewrite(context.Document, model, known, classifier, diagnostic, EquivalenceKey,
+                    context.CancellationToken) is not { } rewrite ||
+                RewrittenInvocation.Bind(model, rewrite, context.CancellationToken) is not { } bound ||
+                rewrite.GetChanges(bound, context.CancellationToken) is not { } changes)
             {
                 continue;
             }
@@ -43,42 +47,32 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             context.RegisterCodeFix(
                 CodeAction.Create(
                     "Pass exception to the exception argument",
-                    ct => ApplyAsync(context.Document, root, fix, ct),
-                    nameof(MoveExceptionArgumentCodeFixProvider)),
+                    async ct =>
+                    {
+                        var text = await context.Document.GetTextAsync(ct).ConfigureAwait(false);
+                        return context.Document.WithText(text.WithChanges(changes));
+                    },
+                    EquivalenceKey),
                 diagnostic);
         }
     }
 
-    private static async Task<Document> ApplyAsync(
+    private static InvocationRewrite? FindRewrite(
         Document document,
-        SyntaxNode root,
-        FixCandidate fix,
-        CancellationToken cancellationToken)
-    {
-        var annotated = fix.MovedInvocation.WithAdditionalAnnotations(InvocationAnnotation);
-        var updatedRoot = root.ReplaceNode(fix.Invocation, annotated);
-        var updatedDocument = document.WithSyntaxRoot(updatedRoot);
-        if (fix.ArgumentIndex < 0)
-        {
-            return updatedDocument;
-        }
-
-        return await RemoveHoleAsync(
-                updatedDocument,
-                fix.ArgumentIndex,
-                fix.Template.Parameter.Name,
-                cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    private static FixCandidate? GetFixCandidate(
-        SyntaxNode root,
         SemanticModel model,
         KnownSymbols known,
         LoggingInvocationClassifier classifier,
         Diagnostic diagnostic,
+        string? equivalenceKey,
         CancellationToken cancellationToken)
     {
+        if (equivalenceKey != EquivalenceKey)
+        {
+            return null;
+        }
+
+        var root = model.SyntaxTree.GetRoot(cancellationToken);
+
         // The exception can itself be a call, so start from the argument that holds it.
         var exceptionArgument = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true)
             .FirstAncestorOrSelf<ArgumentSyntax>();
@@ -153,106 +147,121 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        var moved = MoveException(invocation, template.Argument, exceptionArgument);
-        if (moved is null ||
-            RewrittenInvocation.Bind(model, invocation, moved, cancellationToken) is not { } bound ||
-            bound.ReplacesParamsArray(cancellationToken))
+        if (MoveException(invocation, template.Argument, exceptionArgument) is not { } moved)
         {
             return null;
         }
 
-        var boundKnown = KnownSymbols.Resolve(bound.Model.Compilation, cancellationToken);
-        var boundTemplateName = new LoggingInvocationClassifier(boundKnown).GetTemplateParameterName(bound.Method);
-        if (!IsMatchingExceptionOverload(
-                method,
-                bound.Method,
-                templateParameterName,
-                boundTemplateName,
-                allowsPlainMessageOverload,
-                boundKnown))
+        return new InvocationRewrite(invocation, moved, (bound, ct) =>
         {
-            return null;
-        }
-
-        if (!KeepsParameters(
-                invocation,
-                arguments,
-                template,
-                exceptionArgument,
-                bound,
-                boundTemplateName ?? templateParameterName,
-                boundKnown,
-                cancellationToken))
-        {
-            return null;
-        }
-
-        return new FixCandidate(invocation, template, argumentIndex, moved);
+            var boundTemplateName = bound.Classifier.GetTemplateParameterName(bound.Method);
+            return !bound.ReplacesParamsArray(ct) &&
+                   IsMatchingExceptionOverload(
+                       method,
+                       bound.Method,
+                       templateParameterName,
+                       boundTemplateName,
+                       allowsPlainMessageOverload,
+                       bound.Known) &&
+                   KeepsParameters(
+                       invocation,
+                       arguments,
+                       template,
+                       exceptionArgument,
+                       bound,
+                       boundTemplateName ?? templateParameterName,
+                       ct)
+                ? GetChanges(
+                    invocation,
+                    template.Argument,
+                    exceptionArgument,
+                    bound,
+                    GetHoleRemoval(bound, boundTemplateName ?? templateParameterName, argumentIndex, ct))
+                : null;
+        });
     }
 
-    private static async Task<Document> RemoveHoleAsync(
-        Document document,
+    /// <summary>The removal of the exception's hole, in the text of the rewritten tree.</summary>
+    private static TextChange? GetHoleRemoval(
+        RewrittenInvocation bound,
+        string templateParameterName,
         int argumentIndex,
-        string fallbackTemplateParameterName,
         CancellationToken cancellationToken)
     {
-        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        var model = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        InvocationExpressionSyntax? invocation = null;
-        if (root is not null)
+        if (argumentIndex < 0 ||
+            TemplateArgumentResolver.FindTemplate(
+                bound.Model,
+                bound.Syntax,
+                bound.Method,
+                templateParameterName,
+                cancellationToken) is not { } template ||
+            !LiteralSpanMapper.TryMap(bound.Model, template.Expression, cancellationToken, out var map))
         {
-            foreach (var node in root.GetAnnotatedNodes(InvocationAnnotation))
+            return null;
+        }
+
+        var holes = BoundHoles(MessageTemplateParser.Parse(map.Value, bound.Classifier.GetDialect(bound.Method)));
+        return argumentIndex < holes.Length &&
+               TryGetHoleRemovalChange(
+                   bound.Syntax.SyntaxTree.GetRoot(cancellationToken), map, holes[argumentIndex], out var change)
+            ? change
+            : null;
+    }
+
+    /// <summary>
+    /// Changes only the text around the arguments that stay, because one of them can contain another logging call
+    /// that Fix All changes too.
+    /// </summary>
+    private static TextChange[] GetChanges(
+        InvocationExpressionSyntax invocation,
+        ArgumentSyntax templateArgument,
+        ArgumentSyntax exceptionArgument,
+        RewrittenInvocation bound,
+        TextChange? holeRemoval)
+    {
+        var changes = new List<TextChange>();
+        var text = invocation.SyntaxTree.GetText();
+        var movedText = bound.Syntax.SyntaxTree.GetText();
+        var arguments = invocation.ArgumentList.Arguments;
+        var moved = bound.Syntax.ArgumentList.Arguments;
+        var templateIndex = arguments.IndexOf(templateArgument);
+        var exceptionIndex = arguments.IndexOf(exceptionArgument);
+        var end = invocation.ArgumentList.OpenParenToken.Span.End;
+        var movedEnd = bound.Syntax.ArgumentList.OpenParenToken.Span.End;
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            if (i == exceptionIndex)
             {
-                if (node is InvocationExpressionSyntax annotated)
-                {
-                    invocation = annotated;
-                    break;
-                }
+                continue;
+            }
+
+            // The exception now precedes the template and the arguments up to its old place.
+            var movedArgument = moved[i >= templateIndex && i < exceptionIndex ? i + 1 : i];
+            AddGap(arguments[i].SpanStart, movedArgument.SpanStart);
+            if (i == templateIndex && holeRemoval is { } removal)
+            {
+                changes.Add(new TextChange(
+                    new TextSpan(removal.Span.Start - movedArgument.SpanStart + arguments[i].SpanStart,
+                        removal.Span.Length),
+                    removal.NewText!));
+            }
+
+            end = arguments[i].Span.End;
+            movedEnd = movedArgument.Span.End;
+        }
+
+        AddGap(invocation.ArgumentList.CloseParenToken.SpanStart, bound.Syntax.ArgumentList.CloseParenToken.SpanStart);
+        return changes.ToArray();
+
+        void AddGap(int start, int movedStart)
+        {
+            var span = TextSpan.FromBounds(end, start);
+            var replacement = movedText.ToString(TextSpan.FromBounds(movedEnd, movedStart));
+            if (text.ToString(span) != replacement)
+            {
+                changes.Add(new TextChange(span, replacement));
             }
         }
-
-        if (root is null || model is null || invocation is null)
-        {
-            return document;
-        }
-
-        var method = LoggingInvocationClassifier.ResolveMethod(model, invocation, cancellationToken);
-        if (method is null)
-        {
-            return document;
-        }
-
-        var updatedKnown = KnownSymbols.Resolve(model.Compilation, cancellationToken);
-        var updatedClassifier = new LoggingInvocationClassifier(updatedKnown);
-        var templateParameterName = updatedClassifier.GetTemplateParameterName(method) ??
-                                    fallbackTemplateParameterName;
-
-        var template = TemplateArgumentResolver.FindTemplate(
-            model,
-            invocation,
-            method,
-            templateParameterName,
-            cancellationToken);
-        if (template is null ||
-            !LiteralSpanMapper.TryMap(model, template.Expression, cancellationToken, out var map))
-        {
-            return document;
-        }
-
-        var holes = BoundHoles(MessageTemplateParser.Parse(map.Value, updatedClassifier.GetDialect(method)));
-        if (argumentIndex >= holes.Length)
-        {
-            return document;
-        }
-
-        var hole = holes[argumentIndex];
-        if (!TryGetHoleRemovalChange(root, map, hole, out var change))
-        {
-            return document;
-        }
-
-        var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
-        return document.WithText(text.WithChanges(change));
     }
 
     private static InvocationExpressionSyntax? MoveException(
@@ -832,7 +841,6 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         ArgumentSyntax exceptionArgument,
         RewrittenInvocation bound,
         string boundTemplateName,
-        KnownSymbols boundKnown,
         CancellationToken cancellationToken)
     {
         // The exception now takes the place of the template in the argument list.
@@ -843,7 +851,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             TemplateArgumentResolver.MapArguments(bound.Model, bound.Syntax, bound.Method, cancellationToken);
         return movedArguments.Any(argument => argument.Argument == movedException &&
                                               LoggerMessageParameterMapper.IsException(argument.Parameter.Type,
-                                                  boundKnown)) &&
+                                                  bound.Known)) &&
                movedArguments.Any(argument => argument.Argument == movedTemplate &&
                                               argument.Parameter.Name == boundTemplateName) &&
                LaterArguments(arguments.FindAll(argument => argument.Argument != exceptionArgument), template.Argument)
@@ -915,28 +923,5 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         return false;
-    }
-
-    private readonly struct FixCandidate
-    {
-        public FixCandidate(
-            InvocationExpressionSyntax invocation,
-            BoundTemplateArgument template,
-            int argumentIndex,
-            InvocationExpressionSyntax movedInvocation)
-        {
-            Invocation = invocation;
-            Template = template;
-            ArgumentIndex = argumentIndex;
-            MovedInvocation = movedInvocation;
-        }
-
-        public InvocationExpressionSyntax Invocation { get; }
-
-        public BoundTemplateArgument Template { get; }
-
-        public int ArgumentIndex { get; }
-
-        public InvocationExpressionSyntax MovedInvocation { get; }
     }
 }

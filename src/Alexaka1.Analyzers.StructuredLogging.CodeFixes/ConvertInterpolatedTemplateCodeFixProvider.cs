@@ -22,19 +22,15 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
     internal const string LeafEquivalenceKey = nameof(ConvertInterpolatedTemplateCodeFixProvider) + ".Leaf";
     internal const string QualifiedEquivalenceKey = nameof(ConvertInterpolatedTemplateCodeFixProvider) + ".Qualified";
 
+    private static readonly InvocationFixAllProvider FixAll = new(FindRewrite);
+
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(DiagnosticIds.TemplateIsNotCompileTimeConstant);
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override FixAllProvider GetFixAllProvider() => FixAll;
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
-        var root = await context.Document.GetSyntaxRootAsync(context.CancellationToken).ConfigureAwait(false);
-        if (root is null)
-        {
-            return;
-        }
-
         var model = await context.Document.GetSemanticModelAsync(context.CancellationToken)
             .ConfigureAwait(false);
         if (model is null)
@@ -42,109 +38,90 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
             return;
         }
 
+        var known = KnownSymbols.Resolve(model.Compilation, context.CancellationToken);
+        var classifier = new LoggingInvocationClassifier(known);
         foreach (var diagnostic in context.Diagnostics)
         {
-            var node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
-            var interpolated = node as InterpolatedStringExpressionSyntax;
-            if (interpolated is null || !HasInterpolation(interpolated))
+            if (Find(LeafEquivalenceKey) is not { } leaf ||
+                RewrittenInvocation.Bind(model, leaf, context.CancellationToken) is not { } bound ||
+                leaf.GetChanges(bound, context.CancellationToken) is not { } leafChanges)
             {
                 continue;
             }
 
-            var style = AnalyzerSettings.From(
-                context.Document.Project.AnalyzerOptions.AnalyzerConfigOptionsProvider,
-                interpolated.SyntaxTree).GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
+            Register("Convert to compile-time constant message template", leafChanges, LeafEquivalenceKey);
 
-            if (!TryBuild(interpolated, model, style, ExpressionPropertyName.Kind.Leaf,
-                    out var leafTemplate, out var values, context.CancellationToken) ||
-                !CanRewriteInvocation(interpolated, model, leafTemplate, values, context.CancellationToken))
+            // Both actions insert the same values, so the qualified one does not have to bind again.
+            if (Find(QualifiedEquivalenceKey)?.GetChanges(bound, context.CancellationToken) is { } qualifiedChanges)
             {
-                continue;
+                Register(
+                    "Convert to compile-time constant message template using qualified names",
+                    qualifiedChanges,
+                    QualifiedEquivalenceKey);
             }
 
-            context.RegisterCodeFix(
-                CodeAction.Create(
-                    "Convert to compile-time constant message template",
-                    ct => ApplyAsync(context.Document, diagnostic, ExpressionPropertyName.Kind.Leaf, ct),
-                    LeafEquivalenceKey),
-                diagnostic);
+            InvocationRewrite? Find(string equivalenceKey) =>
+                FindRewrite(context.Document, model, known, classifier, diagnostic, equivalenceKey,
+                    context.CancellationToken);
 
-            if (TryBuild(interpolated, model, style, ExpressionPropertyName.Kind.Qualified,
-                    out var qualifiedTemplate, out _, context.CancellationToken) &&
-                !string.Equals(qualifiedTemplate, leafTemplate, StringComparison.Ordinal))
-            {
+            void Register(string title, TextChange[] changes, string equivalenceKey) =>
                 context.RegisterCodeFix(
                     CodeAction.Create(
-                        "Convert to compile-time constant message template using qualified names",
-                        ct => ApplyAsync(context.Document, diagnostic, ExpressionPropertyName.Kind.Qualified, ct),
-                        QualifiedEquivalenceKey),
+                        title,
+                        async ct =>
+                        {
+                            var text = await context.Document.GetTextAsync(ct).ConfigureAwait(false);
+                            return context.Document.WithText(text.WithChanges(changes));
+                        },
+                        equivalenceKey),
                     diagnostic);
-            }
         }
     }
 
-    private static async Task<Document> ApplyAsync(
+    private static InvocationRewrite? FindRewrite(
         Document document,
+        SemanticModel model,
+        KnownSymbols known,
+        LoggingInvocationClassifier classifier,
         Diagnostic diagnostic,
-        ExpressionPropertyName.Kind nameKind,
+        string? equivalenceKey,
         CancellationToken cancellationToken)
     {
-        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null)
+        if (equivalenceKey is not (LeafEquivalenceKey or QualifiedEquivalenceKey) ||
+            model.SyntaxTree.GetRoot(cancellationToken)
+                    .FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true)
+                is not InterpolatedStringExpressionSyntax interpolated ||
+            !HasInterpolation(interpolated))
         {
-            return document;
-        }
-
-        var model = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (model is null)
-        {
-            return document;
-        }
-
-        var node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
-        if (node is not InterpolatedStringExpressionSyntax interpolated ||
-            interpolated.FirstAncestorOrSelf<ArgumentSyntax>() is not { } argument)
-        {
-            return document;
+            return null;
         }
 
         var style = AnalyzerSettings.From(
             document.Project.AnalyzerOptions.AnalyzerConfigOptionsProvider,
             interpolated.SyntaxTree).GetNaming(DiagnosticIds.InconsistentTemplatePropertyNaming);
-
-        if (!TryBuild(interpolated, model, style, nameKind, out var template, out var values, cancellationToken))
+        if (!TryBuild(interpolated, model, style, ExpressionPropertyName.Kind.Leaf,
+                out var leafTemplate, out var values, cancellationToken))
         {
-            return document;
+            return null;
         }
 
-        // Replacing the syntax node can produce a text change far larger than the call, and Fix All drops
-        // the changes that overlap it.
-        var replacement = string.Join(", ", values.Prepend<SyntaxNode>(TemplateLiteral(template)));
-        var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
-        return document.WithText(text.WithChanges(new TextChange(argument.Expression.Span, replacement)));
-    }
+        var template = leafTemplate;
+        if (equivalenceKey == QualifiedEquivalenceKey &&
+            (!TryBuild(interpolated, model, style, ExpressionPropertyName.Kind.Qualified,
+                 out template, out _, cancellationToken) ||
+             template == leafTemplate))
+        {
+            return null;
+        }
 
-    private static LiteralExpressionSyntax TemplateLiteral(string template) =>
-        SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression, SyntaxFactory.Literal(template));
-
-    private static bool CanRewriteInvocation(
-        InterpolatedStringExpressionSyntax interpolated,
-        SemanticModel model,
-        string template,
-        List<ExpressionSyntax> valueExpressions,
-        CancellationToken cancellationToken)
-    {
         var argument = interpolated.FirstAncestorOrSelf<ArgumentSyntax>();
         var invocation = argument?.FirstAncestorOrSelf<InvocationExpressionSyntax>();
         if (argument is null || invocation is null || invocation.ArgumentList.ContainsDiagnostics)
         {
-            return false;
+            return null;
         }
 
-        var newTemplateArgument = argument.WithExpression(TemplateLiteral(template));
-
         var method = LoggingInvocationClassifier.ResolveMethod(model, invocation, cancellationToken);
-        var classifier = new LoggingInvocationClassifier(KnownSymbols.Resolve(model.Compilation, cancellationToken));
         if (method is null ||
             // ZLogger 1.x throws on named holes.
             classifier.IsZLogger(method) ||
@@ -152,48 +129,56 @@ public sealed class ConvertInterpolatedTemplateCodeFixProvider : CodeFixProvider
             (HasLiteralBrace(interpolated) &&
              HasTemplateValues(model, invocation, method, argument, cancellationToken)))
         {
-            return false;
+            return null;
         }
 
         var arguments = invocation.ArgumentList.Arguments;
         var templateIndex = arguments.IndexOf(argument);
         if (templateIndex < 0)
         {
-            return false;
+            return null;
         }
 
-        var values = valueExpressions.ConvertAll(SyntaxFactory.Argument);
-        values[values.Count - 1] = values[values.Count - 1].WithTrailingTrivia(argument.GetTrailingTrivia());
-        var updatedInvocation = invocation.WithArgumentList(invocation.ArgumentList.WithArguments(
+        var valueArguments = values.ConvertAll(SyntaxFactory.Argument);
+        valueArguments[valueArguments.Count - 1] =
+            valueArguments[valueArguments.Count - 1].WithTrailingTrivia(argument.GetTrailingTrivia());
+        var rewritten = invocation.WithArgumentList(invocation.ArgumentList.WithArguments(
             arguments
-                .Replace(argument, newTemplateArgument)
-                .InsertRange(templateIndex + 1, values)));
-        if (RewrittenInvocation.Bind(model, invocation, updatedInvocation, cancellationToken) is not { } bound ||
-            // NLog's obsolete `Error(string message, Exception exception)` leaves the hole empty.
-            IsException(bound.Method.OriginalDefinition.Parameters.Last().Type) ||
+                .Replace(argument, argument.WithExpression(TemplateLiteral(leafTemplate)))
+                .InsertRange(templateIndex + 1, valueArguments)));
+
+        // Replacing the syntax node can produce a text change far larger than the call, and Fix All drops
+        // the changes that overlap it.
+        var replacement = string.Join(", ", values.Prepend<SyntaxNode>(TemplateLiteral(template)));
+        return new InvocationRewrite(invocation, rewritten, (bound, ct) =>
+            KeepsTemplate(bound, leafTemplate, ct)
+                ? [new TextChange(argument.Expression.Span, replacement)]
+                : null);
+    }
+
+    private static LiteralExpressionSyntax TemplateLiteral(string template) =>
+        SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression, SyntaxFactory.Literal(template));
+
+    private static bool KeepsTemplate(RewrittenInvocation bound, string template, CancellationToken cancellationToken)
+    {
+        // NLog's obsolete `Error(string message, Exception exception)` leaves the hole empty.
+        if (IsException(bound.Method.OriginalDefinition.Parameters.Last().Type) ||
             bound.ReplacesParamsArray(cancellationToken))
         {
             return false;
         }
 
         // The rewritten call can select an unrelated overload that does not take a template.
-        var boundClassifier = new LoggingInvocationClassifier(
-            KnownSymbols.Resolve(bound.Model.Compilation, cancellationToken));
-        if (boundClassifier.GetTemplateParameterName(bound.Method) is not { } templateParameter ||
-            TemplateArgumentResolver.FindTemplate(
-                    bound.Model, bound.Syntax, bound.Method, templateParameter, cancellationToken)
-                ?.Expression is not LiteralExpressionSyntax { Token.ValueText: var boundTemplate } ||
-            boundTemplate != template ||
-            // The first value would become the `eventId` of `Audit(string template, int eventId, params object[] values)`.
-            bound.Method.Parameters
-                .SkipWhile(parameter => parameter.Name != templateParameter)
-                .Skip(1)
-                .Any(parameter => !PropertyArgumentMapper.IsTemplateValue(parameter)))
-        {
-            return false;
-        }
-
-        return true;
+        return bound.Classifier.GetTemplateParameterName(bound.Method) is { } templateParameter &&
+               TemplateArgumentResolver.FindTemplate(
+                       bound.Model, bound.Syntax, bound.Method, templateParameter, cancellationToken)
+                   ?.Expression is LiteralExpressionSyntax { Token.ValueText: var boundTemplate } &&
+               boundTemplate == template &&
+               // The first value would become the `eventId` of `Audit(string template, int eventId, params object[] values)`.
+               bound.Method.Parameters
+                   .SkipWhile(parameter => parameter.Name != templateParameter)
+                   .Skip(1)
+                   .All(PropertyArgumentMapper.IsTemplateValue);
     }
 
     private static bool IsException(ITypeSymbol type) => type is

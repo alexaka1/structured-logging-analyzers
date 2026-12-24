@@ -479,6 +479,70 @@ internal static class AnalyzerTestHost
         }
     }
 
+    /// <summary>
+    /// Runs Fix All from the first document of a solution and returns the text of every document. Each project gets
+    /// all sources under the same paths, so the documents of two projects are linked files.
+    /// </summary>
+    public static async Task<string[]> FixAllAsync(
+        IReadOnlyList<string> sources,
+        Type codeFixType,
+        string equivalenceKey,
+        FixAllScope scope = FixAllScope.Document,
+        int projectCount = 1,
+        string? containing = null,
+        CancellationTokenSource? cancelAfterDiagnostics = null)
+    {
+        var solution = new AdhocWorkspace().CurrentSolution;
+        for (var project = 0; project < projectCount; project++)
+        {
+            var projectId = ProjectId.CreateNewId();
+            solution = solution
+                .AddProject(projectId, "Test" + project, "Test" + project, LanguageNames.CSharp)
+                .WithProjectCompilationOptions(
+                    projectId, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+                .WithProjectParseOptions(projectId, new CSharpParseOptions(LanguageVersion.Latest))
+                .AddMetadataReferences(projectId, References);
+            for (var i = 0; i < sources.Count; i++)
+            {
+                solution = solution.AddDocument(
+                    DocumentId.CreateNewId(projectId), $"Test{i}.cs", sources[i], filePath: $"/0/Test{i}.cs");
+            }
+        }
+
+        var provider = (CodeFixProvider)Activator.CreateInstance(codeFixType)!;
+        var diagnostics = new Dictionary<DocumentId, ImmutableArray<Diagnostic>>();
+        foreach (var project in solution.Projects)
+        {
+            foreach (var group in (await GetAnalyzerDiagnosticsAsync(project.Documents.First()).ConfigureAwait(false))
+                     .Where(diagnostic => provider.FixableDiagnosticIds.Contains(diagnostic.Id))
+                     .GroupBy(diagnostic => solution.GetDocument(diagnostic.Location.SourceTree)!.Id))
+            {
+                diagnostics.Add(group.Key, group.ToImmutableArray());
+            }
+        }
+
+        var document = solution.Projects.First().Documents.First();
+        var diagnosticProvider = new SolutionDiagnosticProvider(diagnostics, cancelAfterDiagnostics);
+        var cancellationToken = cancelAfterDiagnostics?.Token ?? CancellationToken.None;
+        var context = containing is null
+            ? new FixAllContext(document, provider, scope, equivalenceKey, provider.FixableDiagnosticIds,
+                diagnosticProvider, cancellationToken)
+            : new FixAllContext(document, new TextSpan(sources[0].IndexOf(containing, StringComparison.Ordinal), 0),
+                provider, scope, equivalenceKey, provider.FixableDiagnosticIds, diagnosticProvider,
+                cancellationToken);
+        var action = await provider.GetFixAllProvider()!.GetFixAsync(context).ConfigureAwait(false);
+        Assert.NotNull(action);
+        var operations = await action.GetOperationsAsync(cancellationToken).ConfigureAwait(false);
+        var changed = operations.OfType<ApplyChangesOperation>().SingleOrDefault()?.ChangedSolution ?? solution;
+        var texts = new List<string>();
+        foreach (var id in solution.Projects.SelectMany(project => project.DocumentIds))
+        {
+            texts.Add((await changed.GetDocument(id)!.GetTextAsync().ConfigureAwait(false)).ToString());
+        }
+
+        return texts.ToArray();
+    }
+
     private static async Task<Document> ApplyCodeActionAsync(
         Document document,
         Diagnostic diagnostic,
@@ -625,6 +689,30 @@ internal static class AnalyzerTestHost
         return name is "Information" or "Debug" or "Warning" or "Error" or "Fatal" or "Verbose" or "Write" or
             "Log" or "LogDebug" or "LogInformation" or "LogWarning" or "LogError" or "LogCritical" or "LogTrace" or
             "Info" or "Trace" or "PushProperty" or "ZLogInformation" or "ZLogDebug" or "ZLogError" or "ZLogWarning";
+    }
+
+    private sealed class SolutionDiagnosticProvider(
+        Dictionary<DocumentId, ImmutableArray<Diagnostic>> diagnostics,
+        CancellationTokenSource? cancelAfterDiagnostics) : FixAllContext.DiagnosticProvider
+    {
+        public override Task<IEnumerable<Diagnostic>> GetDocumentDiagnosticsAsync(
+            Document document,
+            CancellationToken cancellationToken) => GetAsync(id => id == document.Id);
+
+        public override Task<IEnumerable<Diagnostic>> GetProjectDiagnosticsAsync(
+            Project project,
+            CancellationToken cancellationToken) => GetAsync(_ => false);
+
+        public override Task<IEnumerable<Diagnostic>> GetAllDiagnosticsAsync(
+            Project project,
+            CancellationToken cancellationToken) => GetAsync(id => id.ProjectId == project.Id);
+
+        private Task<IEnumerable<Diagnostic>> GetAsync(Func<DocumentId, bool> filter)
+        {
+            var found = diagnostics.Where(pair => filter(pair.Key)).SelectMany(pair => pair.Value).ToArray();
+            cancelAfterDiagnostics?.Cancel();
+            return Task.FromResult<IEnumerable<Diagnostic>>(found);
+        }
     }
 
     private sealed class TestDiagnosticProvider : FixAllContext.DiagnosticProvider
