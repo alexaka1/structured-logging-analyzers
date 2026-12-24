@@ -41,8 +41,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         var createTree = new Func<SyntaxTree, AnalyzedTree>(tree => new AnalyzedTree(tree, options));
         var constTemplateExclusivity = new ConcurrentDictionary<ISymbol, bool>(SymbolEqualityComparer.Default);
         var identifierTokensByType =
-            new ConcurrentDictionary<INamedTypeSymbol, Dictionary<string, List<SyntaxToken>>>(
-                SymbolEqualityComparer.Default);
+            new ConcurrentDictionary<INamedTypeSymbol, IdentifierTokenIndex>(SymbolEqualityComparer.Default);
         var semanticModels = new ConcurrentDictionary<SyntaxTree, SemanticModel>();
         var usingAliases = new UsingAliasCache(context.Compilation);
 
@@ -397,7 +396,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         RegexCache regexCache,
         AnalyzedTree tree,
         ConcurrentDictionary<ISymbol, bool> constTemplateExclusivity,
-        ConcurrentDictionary<INamedTypeSymbol, Dictionary<string, List<SyntaxToken>>> identifierTokensByType,
+        ConcurrentDictionary<INamedTypeSymbol, IdentifierTokenIndex> identifierTokensByType,
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         UsingAliasCache usingAliases)
     {

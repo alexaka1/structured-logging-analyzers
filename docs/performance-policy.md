@@ -38,6 +38,9 @@ The analyzer must:
   `const` reference checks per syntax tree. Cache ignore-regex objects and
   match results per compilation (`RegexCache`), and disable a pattern after
   its first match timeout. No process-wide mutable caches.
+- Index the identifiers of a type once per compilation, also when many
+  diagnostics need the index at the same time. A cancelled build must not stay
+  in the cache.
 - Skip generated trees except Razor/Blazor source-generated C# (see
   [behavior.md](behavior.md#razor--blazor)).
 - Honor `CancellationToken` on semantic queries.
