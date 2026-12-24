@@ -29,15 +29,20 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
         List<string>? errors = null;
         foreach (var diagnostic in context.Diagnostics)
         {
-            if (!TryGetReplacement(root, model, diagnostic.Location.SourceSpan, context.CancellationToken, out _,
+            if (!TryGetReplacement(
+                    root,
+                    model,
+                    diagnostic.Location.SourceSpan,
+                    context.CancellationToken,
+                    out var replacements,
                     out var containingName))
             {
                 continue;
             }
 
             // Other uses of the logger, such as passing it on or a field in another part, can need the old type.
-            var updated = await ApplyAsync(context.Document, diagnostic, context.CancellationToken)
-                .ConfigureAwait(false);
+            var updated = context.Document.WithSyntaxRoot(
+                root.ReplaceNodes(replacements.Keys, (original, _) => replacements[original]));
             var updatedModel = await updated.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
             errors ??= GetErrors(model, context.CancellationToken);
             if (updatedModel is null || HasNewError(errors, GetErrors(updatedModel, context.CancellationToken)))
@@ -48,7 +53,7 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
             context.RegisterCodeFix(
                 CodeAction.Create(
                     $"Use {containingName} as the logger category",
-                    ct => ApplyAsync(context.Document, diagnostic, ct),
+                    _ => Task.FromResult(updated),
                     nameof(ReplaceContextualLoggerTypeCodeFixProvider)),
                 diagnostic);
         }
@@ -73,33 +78,6 @@ public sealed class ReplaceContextualLoggerTypeCodeFixProvider : CodeFixProvider
     {
         var remaining = new List<string>(before);
         return after.Exists(error => !remaining.Remove(error));
-    }
-
-    private static async Task<Document> ApplyAsync(
-        Document document,
-        Diagnostic diagnostic,
-        CancellationToken cancellationToken)
-    {
-        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        var model = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || model is null)
-        {
-            return document;
-        }
-
-        if (!TryGetReplacement(
-                root,
-                model,
-                diagnostic.Location.SourceSpan,
-                cancellationToken,
-                out var replacements,
-                out _))
-        {
-            return document;
-        }
-
-        var updated = root.ReplaceNodes(replacements.Keys, (original, _) => replacements[original]);
-        return document.WithSyntaxRoot(updated);
     }
 
     private static bool TryGetReplacement(
