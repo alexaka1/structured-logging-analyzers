@@ -35,7 +35,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         var classifier = new LoggingInvocationClassifier(known);
         foreach (var diagnostic in context.Diagnostics)
         {
-            if (GetFixCandidate(root, model, known, classifier, diagnostic, context.CancellationToken) is null)
+            if (GetFixCandidate(root, model, known, classifier, diagnostic, context.CancellationToken) is not { } fix)
             {
                 continue;
             }
@@ -43,7 +43,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             context.RegisterCodeFix(
                 CodeAction.Create(
                     "Pass exception to the exception argument",
-                    ct => ApplyAsync(context.Document, diagnostic, ct),
+                    ct => ApplyAsync(context.Document, root, fix, ct),
                     nameof(MoveExceptionArgumentCodeFixProvider)),
                 diagnostic);
         }
@@ -51,25 +51,10 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
 
     private static async Task<Document> ApplyAsync(
         Document document,
-        Diagnostic diagnostic,
+        SyntaxNode root,
+        FixCandidate fix,
         CancellationToken cancellationToken)
     {
-        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        var model = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || model is null)
-        {
-            return document;
-        }
-
-        var known = KnownSymbols.Resolve(model.Compilation, cancellationToken);
-        var classifier = new LoggingInvocationClassifier(known);
-        var candidate = GetFixCandidate(root, model, known, classifier, diagnostic, cancellationToken);
-        if (candidate is null)
-        {
-            return document;
-        }
-
-        var fix = candidate.Value;
         var annotated = fix.MovedInvocation.WithAdditionalAnnotations(InvocationAnnotation);
         var updatedRoot = root.ReplaceNode(fix.Invocation, annotated);
         var updatedDocument = document.WithSyntaxRoot(updatedRoot);
