@@ -48,7 +48,10 @@ jobs:
         run: dotnet tool restore
 
       - name: Run ReSharper formatter
-        run: node --run fmt
+        run: |
+          node --run fmt:scripts &
+          node --run fmt:solution
+          wait $!
 
       - name: Verify formatting
         run: |
