@@ -1,5 +1,13 @@
 # Alexaka1.Analyzers.StructuredLogging
 
+## 0.3.1
+
+### Patch Changes
+
+- [#221](https://github.com/alexaka1/structured-logging-analyzers/pull/221) [`2e260b2`](https://github.com/alexaka1/structured-logging-analyzers/commit/2e260b2d7e4ff8f960d1f81c5f74094393f715fd) Thanks [@alexaka1](https://github.com/alexaka1)! - **Faster analysis of logging calls.** The biggest gain is for `Microsoft.Extensions.Logging` calls with one variable, such as `LogInformation("Order {OrderId}", orderId)`.
+
+- [#221](https://github.com/alexaka1/structured-logging-analyzers/pull/221) [`2e260b2`](https://github.com/alexaka1/structured-logging-analyzers/commit/2e260b2d7e4ff8f960d1f81c5f74094393f715fd) Thanks [@alexaka1](https://github.com/alexaka1)! - **Check more `ConditionalDebug` and `ConditionalTrace` calls on an `NLog.ILogger`.** The template rules now also run when the call passes an exception and one variable, or a whole array of values.
+
 ## 0.3.0
 
 ### Minor Changes
