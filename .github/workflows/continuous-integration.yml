@@ -22,14 +22,34 @@ env:
   MSBUILDDISABLENODEREUSE: '1'
 
 jobs:
-  test:
-    name: Test (${{ matrix.os }})
+  # The shards partition the suite: a test that a filter stops matching runs in
+  # another shard. Separate runners also keep the performance gates isolated.
+  test-shard:
+    name: Test ${{ matrix.shard }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            shard: unit
+            filter: -class- Alexaka1.Analyzers.StructuredLogging.Tests.PackageAndPerformanceTests
+          - os: ubuntu-latest
+            shard: package
+            filter: -class Alexaka1.Analyzers.StructuredLogging.Tests.PackageAndPerformanceTests
+          - os: windows-latest
+            shard: unit
+            filter: -class- Alexaka1.Analyzers.StructuredLogging.Tests.PackageAndPerformanceTests
+          - os: windows-latest
+            shard: package
+            filter: >-
+              -class Alexaka1.Analyzers.StructuredLogging.Tests.PackageAndPerformanceTests
+              -method- Alexaka1.Analyzers.StructuredLogging.Tests.PackageAndPerformanceTests.Sample_build_reports_aasl_diagnostics_and_does_not_copy_analyzer_assemblies
+          - os: windows-latest
+            shard: samples
+            filter: >-
+              -method Alexaka1.Analyzers.StructuredLogging.Tests.PackageAndPerformanceTests.Sample_build_reports_aasl_diagnostics_and_does_not_copy_analyzer_assemblies
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,6 +70,24 @@ jobs:
           --no-launch-profile
           --
           -reporter verbose
+          ${{ matrix.filter }}
+
+  # The main ruleset requires these check names. always() because a skipped job
+  # counts as a passing check.
+  test:
+    name: Test (${{ matrix.os }})
+    if: always()
+    needs: test-shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Require every shard to pass
+        env:
+          RESULT: ${{ needs.test-shard.result }}
+        run: test "$RESULT" = success
 
   pack-and-samples:
     name: Pack and build samples
