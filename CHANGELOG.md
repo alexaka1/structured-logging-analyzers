@@ -1,5 +1,21 @@
 # Alexaka1.Analyzers.StructuredLogging
 
+## 0.3.0
+
+### Minor Changes
+
+- [#216](https://github.com/alexaka1/structured-logging-analyzers/pull/216) [`200ec1c`](https://github.com/alexaka1/structured-logging-analyzers/commit/200ec1c3a0c528a11928a26ece8258e021219ff5) Thanks [@alexaka1](https://github.com/alexaka1)! - **Require Visual Studio 2026 or the .NET 10 SDK.** Your projects can still target older frameworks.
+  
+  Visual Studio 2022 and the .NET 8 and .NET 9 SDKs no longer load the analyzer. They report `CS9057`, which fails builds that use `TreatWarningsAsErrors`. Stay on 0.2 if you still use them.
+
+### Patch Changes
+
+- [#220](https://github.com/alexaka1/structured-logging-analyzers/pull/220) [`aaadea4`](https://github.com/alexaka1/structured-logging-analyzers/commit/aaadea40c0083553fa3eba89a38be68fbfa3ebcb) Thanks [@alexaka1](https://github.com/alexaka1)! - **Keep your line layout in the `AASL0005` fix.** When each argument is on its own line, the moved exception now gets its own line too.
+
+- [#219](https://github.com/alexaka1/structured-logging-analyzers/pull/219) [`7111433`](https://github.com/alexaka1/structured-logging-analyzers/commit/71114336e111dba7db26ad7daae51dd621d6f69a) Thanks [@alexaka1](https://github.com/alexaka1)! - **Keep comments in the `AASL0005` fix.** Moving the exception no longer deletes `///` and `/** */` comments between arguments, or comments before a comma or around an argument name.
+
+- [#219](https://github.com/alexaka1/structured-logging-analyzers/pull/219) [`7111433`](https://github.com/alexaka1/structured-logging-analyzers/commit/71114336e111dba7db26ad7daae51dd621d6f69a) Thanks [@alexaka1](https://github.com/alexaka1)! - **Check your own `Serilog.Log` class.** `ForContext` calls on it are now checked by `AASL0003`, `AASL0004`, and `AASL0010` when your project also references Serilog.
+
 ## 0.2.0
 
 ### Minor Changes
