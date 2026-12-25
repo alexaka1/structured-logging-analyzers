@@ -118,6 +118,7 @@ window. Retune after SDK or Roslyn upgrades.
 | Concurrent determinism | 8 parallel analyses vs one sequential run | Same ordered diagnostic keys; telemetry shape on every run |
 | Multi-file global aliases | 16 files using cross-file `global using` aliases for `ILogger<T>` and `[LoggerMessage]`, 4 parallel analyses vs one sequential run | Same ordered `AASL0004`, `AASL0009`, and `AASL0011` diagnostics; execution under 500 ms; telemetry shape on every run |
 | Invalid `.editorconfig` | Unclosed `ignored_properties_regex` | Analyzer does not throw; `AASL0009` still reports |
+| Fix All, one change per file | 2,000 methods in one file, each with one fix; one run for each provider that uses `FileFixAllProvider` | Allocation under 200 MiB, including the test's own workspace and analysis; exact fixed source |
 
 The `PackageAndPerformance` test collection disables xUnit parallelization
 so allocation numbers are not mixed with other tests.

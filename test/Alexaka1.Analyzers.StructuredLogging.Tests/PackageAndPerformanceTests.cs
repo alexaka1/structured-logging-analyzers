@@ -14,6 +14,7 @@ using Alexaka1.Analyzers.StructuredLogging.Tests.Infrastructure;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Diagnostics.Telemetry;
+using Microsoft.CodeAnalysis.Text;
 
 using Xunit;
 
@@ -31,6 +32,7 @@ public sealed class PackageAndPerformanceTests
     private static readonly TimeSpan MaxWallClock = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan MaxAnalyzerExecution = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan MaxFastWarmAnalyzerExecution = TimeSpan.FromMilliseconds(100);
+    private const long FixAllAllocationLimitBytes = 200 * 1024 * 1024;
     private const long UnrelatedAllocationDeltaLimitBytes = 16 * 1024 * 1024;
     private const long LoggingAllocationDeltaLimitBytes = 8 * 1024 * 1024;
     private const long VariableLoggingAllocationDeltaLimitBytes = 15 * 1024 * 1024;
@@ -877,6 +879,53 @@ public sealed class PackageAndPerformanceTests
             AssertTelemetryShape(run.Telemetry);
             Assert.Equal(expected, DiagnosticKeys(run.Diagnostics));
         }
+    }
+
+    [Theory]
+    [InlineData(
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        "RenameTemplatePropertyCodeFixProvider.Leaf",
+        """Log.Information("Handled {orderId}", id);""",
+        """Log.Information("Handled {OrderId}", id);""")]
+    [InlineData(
+        typeof(RemoveTrailingPeriodCodeFixProvider),
+        nameof(RemoveTrailingPeriodCodeFixProvider),
+        """Log.Information("Handled {OrderId}.", id);""",
+        """Log.Information("Handled {OrderId}", id);""")]
+    [InlineData(
+        typeof(AddDestructuringCodeFixProvider),
+        nameof(AddDestructuringCodeFixProvider),
+        """Log.Information("Handled {Order}", new { Id = id });""",
+        """Log.Information("Handled {@Order}", new { Id = id });""")]
+    [InlineData(
+        typeof(RenameContextPropertyCodeFixProvider),
+        nameof(RenameContextPropertyCodeFixProvider),
+        """LogContext.PushProperty("orderId", id);""",
+        """LogContext.PushProperty("OrderId", id);""")]
+    [InlineData(
+        typeof(AddContextDestructuringCodeFixProvider),
+        nameof(AddContextDestructuringCodeFixProvider),
+        """LogContext.PushProperty("Order", new Order());""",
+        """LogContext.PushProperty("Order", new Order(), destructureObjects: true);""")]
+    public async Task Fix_all_does_not_copy_the_file_for_each_fix(
+        Type codeFixType, string equivalenceKey, string call, string expected)
+    {
+        await AnalyzerTestHost.RunFixAllAsync(CreateSource(2, call), codeFixType, equivalenceKey);
+
+        var before = GC.GetTotalAllocatedBytes(precise: true);
+        var updated = await AnalyzerTestHost.RunFixAllAsync(CreateSource(2_000, call), codeFixType, equivalenceKey);
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+
+        _output.WriteLine($"{codeFixType.Name} fix-all alloc={allocated}");
+        Assert.Equal(CreateSource(2_000, expected).ToString(), updated?.ToString());
+        Assert.True(
+            allocated < FixAllAllocationLimitBytes,
+            $"Fix All allocated {allocated} bytes (limit {FixAllAllocationLimitBytes})");
+
+        static SourceText CreateSource(int count, string call) => SourceText.From(
+            "using Serilog; using Serilog.Context; class Order { public int Id { get; set; } } class C {\n" +
+            string.Concat(Enumerable.Range(0, count).Select(i => $"    void M{i}(int id) {{ {call} }}\n")) +
+            "}");
     }
 
     [Fact]

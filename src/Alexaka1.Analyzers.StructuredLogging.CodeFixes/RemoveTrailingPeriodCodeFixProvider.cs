@@ -1,5 +1,4 @@
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.Text;
 
@@ -12,7 +11,7 @@ public sealed class RemoveTrailingPeriodCodeFixProvider : CodeFixProvider
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(DiagnosticIds.LogMessageIsSentence);
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override FixAllProvider GetFixAllProvider() => FileFixAllProvider.TextEdits;
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -30,31 +29,19 @@ public sealed class RemoveTrailingPeriodCodeFixProvider : CodeFixProvider
                 continue;
             }
 
-            if (!TryGetChange(root, diagnostic, out _))
+            if (!TryGetChange(root, diagnostic, out var change))
             {
                 continue;
             }
 
             context.RegisterCodeFix(
-                CodeAction.Create(
+                new TextEditAction(
                     "Remove period",
-                    ct => ApplyAsync(context.Document, diagnostic, ct),
-                    nameof(RemoveTrailingPeriodCodeFixProvider)),
+                    nameof(RemoveTrailingPeriodCodeFixProvider),
+                    context.Document,
+                    change),
                 diagnostic);
         }
-    }
-
-    private static async Task<Document> ApplyAsync(Document document, Diagnostic diagnostic,
-        CancellationToken cancellationToken)
-    {
-        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || !TryGetChange(root, diagnostic, out var change))
-        {
-            return document;
-        }
-
-        var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
-        return document.WithText(text.WithChanges(change));
     }
 
     private static bool TryGetChange(SyntaxNode root, Diagnostic diagnostic, out TextChange change)

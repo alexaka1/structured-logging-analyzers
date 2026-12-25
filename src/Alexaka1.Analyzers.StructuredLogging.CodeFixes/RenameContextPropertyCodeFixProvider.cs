@@ -1,8 +1,8 @@
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Alexaka1.Analyzers.StructuredLogging.CodeFixes;
 
@@ -13,7 +13,7 @@ public sealed class RenameContextPropertyCodeFixProvider : CodeFixProvider
     public override ImmutableArray<string> FixableDiagnosticIds =>
         ImmutableArray.Create(DiagnosticIds.InconsistentContextPropertyNaming);
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override FixAllProvider GetFixAllProvider() => FileFixAllProvider.TextEdits;
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -33,25 +33,13 @@ public sealed class RenameContextPropertyCodeFixProvider : CodeFixProvider
             }
 
             context.RegisterCodeFix(
-                CodeAction.Create(
+                new TextEditAction(
                     $"Rename property to '{suggested}'",
-                    ct => ApplyAsync(context.Document, root, literal, suggested!, ct),
-                    nameof(RenameContextPropertyCodeFixProvider)),
+                    nameof(RenameContextPropertyCodeFixProvider),
+                    context.Document,
+                    new TextChange(literal.Token.Span, SyntaxFactory.Literal(suggested!).Text)),
                 diagnostic);
         }
-    }
-
-    private static Task<Document> ApplyAsync(
-        Document document,
-        SyntaxNode root,
-        LiteralExpressionSyntax literal,
-        string suggested,
-        CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var replacement = literal.WithToken(SyntaxFactory.Literal(suggested).WithTriviaFrom(literal.Token));
-        var updated = root.ReplaceNode(literal, replacement);
-        return Task.FromResult(document.WithSyntaxRoot(updated));
     }
 
     private static LiteralExpressionSyntax? FindNameLiteral(SyntaxNode root, Diagnostic diagnostic)
