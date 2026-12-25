@@ -419,6 +419,80 @@ public sealed class UnsafeRewriteTests
             "AASL0005",
             typeof(MoveExceptionArgumentCodeFixProvider));
 
+    // `last` and `n` are read by the exception or by the argument that it moves past.
+    [Theory]
+    [InlineData("Action change = () => Set(out last);")]
+    [InlineData("Action change = () => Swap(ref last);")]
+    [InlineData("Action change = () => (last, _) = (ex, 1);")]
+    [InlineData("Action change = () => last ??= ex;")]
+    [InlineData("Action change = () => @last = ex;")]
+    [InlineData("Action change = () => l\\u0061st = ex;")]
+    [InlineData("Action change = () => { ref var alias = ref last; last = ex; };")]
+    [InlineData("Action change = () => { foreach (var e in errors) { Action inner = () => last = e; } };")]
+    [InlineData("Action change = delegate { last = ex; };")]
+    [InlineData("void Change() => last = ex;")]
+    [InlineData("void Change() { void Inner() { last = ex; } }")]
+    [InlineData("var change = from name in names where (last = ex) != null select name;")]
+    [InlineData("Action change = () => { last = ; };")]
+    public Task Move_exception_is_withheld_when_a_nested_function_assigns_it(string function) =>
+        VerifyNestedFunctionAsync(function, "Next()", "last", isMoved: false);
+
+    [Theory]
+    [InlineData("Action change = () => n++;")]
+    [InlineData("Action change = () => --n;")]
+    [InlineData("Action change = () => n += 2;")]
+    [InlineData("Action change = () => int.TryParse(\"1\", out n);")]
+    [InlineData("Action change = () => { unsafe { int* p = &n; *p = 2; } };")]
+    public Task Move_exception_is_withheld_when_a_nested_function_assigns_the_other_argument(string function) =>
+        VerifyNestedFunctionAsync(function, "n", "Make()", isMoved: false);
+
+    [Theory]
+    [InlineData("Action read = () => Console.WriteLine(last);")]
+    [InlineData("Action read = () => Console.WriteLine(nameof(last));")]
+    [InlineData("Action read = () => Console.WriteLine(new { last = 1 });")]
+    [InlineData("Action<Exception> own = last => last = ex;")]
+    [InlineData("static void Own(Exception last) { last = new Exception(); }")]
+    [InlineData("Action own = () => { foreach (var last in errors) Console.WriteLine(last); };")]
+    [InlineData("Action own = () => { if (ex is var last) last = ex; };")]
+    [InlineData("Action own = () => { Exception last = ex; last = new Exception(); };")]
+    [InlineData("var own = from last in names select last.Length;")]
+    [InlineData("Action other = () => { var n2 = 1; n2++; };")]
+    public Task Move_exception_ignores_nested_functions_that_do_not_assign_it(string function) =>
+        VerifyNestedFunctionAsync(function, "Next()", "last", isMoved: true);
+
+    [Fact]
+    public Task Move_exception_is_withheld_when_an_unrelated_nested_function_is_unfinished() =>
+        VerifyNestedFunctionAsync("x => ;", "Next()", "last", isMoved: false);
+
+    private static Task VerifyNestedFunctionAsync(string function, string argument, string exception, bool isMoved)
+    {
+        string Source(string call) =>
+            $$"""
+              using System;
+              using System.Linq;
+              using Serilog;
+              Exception ex = new Exception(), last = ex;
+              var n = 1;
+              var names = args;
+              var errors = new[] { ex };
+              {{function}}
+              {{call}}
+              static int Next() => 1;
+              static Exception Make() => new Exception();
+              static void Set(out Exception e) => e = new Exception();
+              static void Swap(ref Exception e) => e = new Exception();
+              """;
+
+        var marked = Source($$"""Log.Error("{A} {Ex}", {{argument}}, {|AASL0005:{{exception}}|});""");
+        return isMoved
+            ? AnalyzerTestHost.VerifyFixAsync(
+                marked,
+                Source($$"""Log.Error({{exception}}, "{A}", {{argument}});"""),
+                "AASL0005",
+                typeof(MoveExceptionArgumentCodeFixProvider))
+            : AnalyzerTestHost.VerifyNoFixAsync(marked, "AASL0005", typeof(MoveExceptionArgumentCodeFixProvider));
+    }
+
     // Without nullable reference types, the call has the type `string` although the method returns `string?`.
     [Fact]
     public Task Used_result_can_come_from_a_nullable_annotated_method()

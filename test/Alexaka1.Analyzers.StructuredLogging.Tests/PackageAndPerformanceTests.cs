@@ -14,6 +14,7 @@ using Alexaka1.Analyzers.StructuredLogging.Tests.Infrastructure;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Diagnostics.Telemetry;
+using Microsoft.CodeAnalysis.Text;
 
 using Xunit;
 
@@ -31,11 +32,13 @@ public sealed class PackageAndPerformanceTests
     private static readonly TimeSpan MaxWallClock = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan MaxAnalyzerExecution = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan MaxFastWarmAnalyzerExecution = TimeSpan.FromMilliseconds(100);
+    private const long FixAllAllocationLimitBytes = 200 * 1024 * 1024;
     private const long UnrelatedAllocationDeltaLimitBytes = 16 * 1024 * 1024;
     private const long LoggingAllocationDeltaLimitBytes = 8 * 1024 * 1024;
     private const long VariableLoggingAllocationDeltaLimitBytes = 15 * 1024 * 1024;
     private const long AttributedMethodsAllocationDeltaLimitBytes = 32 * 1024 * 1024;
     private const long GenericConstructorsAllocationDeltaLimitBytes = 80 * 1024 * 1024;
+    private const long PartialTypeAllocationDeltaLimitBytes = 8 * 1024 * 1024;
     private readonly ITestOutputHelper _output;
 
     public PackageAndPerformanceTests(ITestOutputHelper output)
@@ -94,6 +97,38 @@ public sealed class PackageAndPerformanceTests
         File.WriteAllText(generated, maintenance);
         RunDotNet(command);
         Assert.Equal(current, File.ReadAllText(notes).TrimEnd(), ignoreLineEndingDifferences: true);
+    }
+
+    [Theory]
+    [InlineData(
+        typeof(MoveExceptionArgumentCodeFixProvider),
+        "MoveExceptionArgumentCodeFixProvider",
+        """logger.LogError("Order {OrderId} failed {Error}", id, ex);""",
+        """logger.LogError(ex, "Order {OrderId} failed", id);""")]
+    [InlineData(
+        typeof(ConvertInterpolatedTemplateCodeFixProvider),
+        "ConvertInterpolatedTemplateCodeFixProvider.Leaf",
+        """logger.LogInformation($"Handled order {id}");""",
+        """logger.LogInformation("Handled order {Id}", id);""")]
+    public async Task Fix_all_does_not_bind_the_file_again_for_each_call(
+        Type codeFixType, string equivalenceKey, string call, string expected)
+    {
+        const long maxAllocatedBytes = 250 * 1024 * 1024;
+        await AnalyzerTestHost.FixAllAsync(CreateSource(2, call), codeFixType, equivalenceKey);
+
+        var before = GC.GetTotalAllocatedBytes(precise: true);
+        var updated = await AnalyzerTestHost.FixAllAsync(CreateSource(500, call), codeFixType, equivalenceKey);
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+
+        _output.WriteLine($"{codeFixType.Name} fix-all alloc={allocated}");
+        Assert.Equal(CreateSource(500, expected), updated);
+        Assert.True(allocated < maxAllocatedBytes, $"Fix All allocated {allocated} bytes (limit {maxAllocatedBytes})");
+
+        static string CreateSource(int count, string call) =>
+            "using System; using Microsoft.Extensions.Logging; class C(ILogger logger) {\n" +
+            string.Concat(Enumerable.Range(0, count)
+                .Select(i => $"    void M{i}(int id, Exception ex) {{ {call} }}\n")) +
+            "}";
     }
 
     [Fact]
@@ -677,6 +712,24 @@ public sealed class PackageAndPerformanceTests
         Assert.Empty(AaslDiagnostics(outcome.Diagnostics));
     }
 
+    // An editor asks for one document. Looking for `new Worker(_logger)` must not bind the method
+    // bodies of the other files that declare the type.
+    [Fact]
+    public async Task Analyzer_does_not_bind_other_files_of_a_partial_type()
+    {
+        var outcome = await RunPerformanceGateAsync(
+            "partial type",
+            """
+            using Microsoft.Extensions.Logging;
+            public class Worker { }
+            public partial class Service { public Service(ILogger<Worker> logger) { } }
+            """,
+            PartialTypeAllocationDeltaLimitBytes,
+            TestContext.Current.CancellationToken,
+            unopenedSources: [("/0/Service.Methods.cs", CreateObjectCreationsSource(400))]);
+        Assert.Equal("AASL0004", Assert.Single(AaslDiagnostics(outcome.Diagnostics)).Id);
+    }
+
     [Fact]
     public async Task Analyzer_registers_no_node_actions_without_logging_references()
     {
@@ -736,6 +789,33 @@ public sealed class PackageAndPerformanceTests
             outcome.Telemetry.ExecutionTime < MaxFastWarmAnalyzerExecution,
             $"{label} analyzer execution took {outcome.Telemetry.ExecutionTime}");
         Assert.Empty(AaslDiagnostics(outcome.Diagnostics));
+    }
+
+    [Fact]
+    public async Task Move_exception_fix_handles_many_nested_functions()
+    {
+        const long allocationLimitBytes = 100 * 1024 * 1024;
+        await VerifyAsync(1);
+        var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        await VerifyAsync(200);
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+        _output.WriteLine($"move-exception-fix alloc={allocated}");
+        Assert.InRange(allocated, 0, allocationLimitBytes);
+
+        static Task VerifyAsync(int functionCount)
+        {
+            var functions = string.Concat(Enumerable.Range(0, functionCount).Select(i =>
+                $"Func<int, int> f{i} = x => {{ var y = x + {i}; foreach (var c in y.ToString()) y += c; return y; }};\n"));
+
+            string Source(string call) =>
+                $"using System;\nusing Serilog;\n{functions}var ex = new Exception();\n{call}\n";
+
+            return AnalyzerTestHost.VerifyFixAsync(
+                Source("""Log.Error("{A} {Ex}", f0(1), {|AASL0005:ex|});"""),
+                Source("""Log.Error(ex, "{A}", f0(1));"""),
+                "AASL0005",
+                typeof(MoveExceptionArgumentCodeFixProvider));
+        }
     }
 
     [Fact]
@@ -879,6 +959,53 @@ public sealed class PackageAndPerformanceTests
         }
     }
 
+    [Theory]
+    [InlineData(
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        "RenameTemplatePropertyCodeFixProvider.Leaf",
+        """Log.Information("Handled {orderId}", id);""",
+        """Log.Information("Handled {OrderId}", id);""")]
+    [InlineData(
+        typeof(RemoveTrailingPeriodCodeFixProvider),
+        nameof(RemoveTrailingPeriodCodeFixProvider),
+        """Log.Information("Handled {OrderId}.", id);""",
+        """Log.Information("Handled {OrderId}", id);""")]
+    [InlineData(
+        typeof(AddDestructuringCodeFixProvider),
+        nameof(AddDestructuringCodeFixProvider),
+        """Log.Information("Handled {Order}", new { Id = id });""",
+        """Log.Information("Handled {@Order}", new { Id = id });""")]
+    [InlineData(
+        typeof(RenameContextPropertyCodeFixProvider),
+        nameof(RenameContextPropertyCodeFixProvider),
+        """LogContext.PushProperty("orderId", id);""",
+        """LogContext.PushProperty("OrderId", id);""")]
+    [InlineData(
+        typeof(AddContextDestructuringCodeFixProvider),
+        nameof(AddContextDestructuringCodeFixProvider),
+        """LogContext.PushProperty("Order", new Order());""",
+        """LogContext.PushProperty("Order", new Order(), destructureObjects: true);""")]
+    public async Task Fix_all_does_not_copy_the_file_for_each_fix(
+        Type codeFixType, string equivalenceKey, string call, string expected)
+    {
+        await AnalyzerTestHost.RunFixAllAsync(CreateSource(2, call), codeFixType, equivalenceKey);
+
+        var before = GC.GetTotalAllocatedBytes(precise: true);
+        var updated = await AnalyzerTestHost.RunFixAllAsync(CreateSource(2_000, call), codeFixType, equivalenceKey);
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+
+        _output.WriteLine($"{codeFixType.Name} fix-all alloc={allocated}");
+        Assert.Equal(CreateSource(2_000, expected).ToString(), updated?.ToString());
+        Assert.True(
+            allocated < FixAllAllocationLimitBytes,
+            $"Fix All allocated {allocated} bytes (limit {FixAllAllocationLimitBytes})");
+
+        static SourceText CreateSource(int count, string call) => SourceText.From(
+            "using Serilog; using Serilog.Context; class Order { public int Id { get; set; } } class C {\n" +
+            string.Concat(Enumerable.Range(0, count).Select(i => $"    void M{i}(int id) {{ {call} }}\n")) +
+            "}");
+    }
+
     [Fact]
     public async Task Invalid_editorconfig_does_not_throw()
     {
@@ -954,16 +1081,19 @@ public sealed class PackageAndPerformanceTests
         string source,
         long maxAllocationDeltaBytes,
         CancellationToken cancellationToken,
-        TimeSpan? maxAnalyzerExecution = null)
+        TimeSpan? maxAnalyzerExecution = null,
+        IReadOnlyList<(string Path, string Text)>? unopenedSources = null)
     {
         _ = await AnalyzerTestHost.AnalyzeAgainstControlAsync(
             source,
             EmptyAnalyzer.Instance,
-            cancellationToken: cancellationToken);
+            unopenedSources,
+            cancellationToken);
         var measured = await AnalyzerTestHost.AnalyzeAgainstControlAsync(
             source,
             EmptyAnalyzer.Instance,
-            cancellationToken: cancellationToken);
+            unopenedSources,
+            cancellationToken);
         var outcome = measured.Analyzer;
         var executionLimit = maxAnalyzerExecution ?? MaxAnalyzerExecution;
 
@@ -1056,6 +1186,26 @@ public sealed class PackageAndPerformanceTests
                 $"public class C{i} {{ public C{i}(List<int> list, int? number, IEnumerable<string> values) {{ }} }}");
         }
 
+        return builder.ToString();
+    }
+
+    private static string CreateObjectCreationsSource(int methodCount)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("using System.Linq;");
+        builder.AppendLine("public record Item(int Id, string Name);");
+        builder.AppendLine("public partial class Service {");
+        for (var i = 0; i < methodCount; i++)
+        {
+            builder.AppendLine($$"""
+                                 public Item Create{{i}}(int id, Item[] items) {
+                                     var names = items.Where(item => item.Id > id).Select(item => item.Name).ToList();
+                                     return new Item(id + names.Count, names.FirstOrDefault() ?? "none");
+                                 }
+                                 """);
+        }
+
+        builder.AppendLine("}");
         return builder.ToString();
     }
 
