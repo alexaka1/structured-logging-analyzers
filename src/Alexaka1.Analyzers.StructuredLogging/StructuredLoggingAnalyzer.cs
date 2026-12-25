@@ -707,22 +707,21 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
                 // Serilog itself reads SourceContext, so its name is fixed.
                 propertyName is not ("" or "SourceContext"))
             {
-                if (!settings.IsIgnored(propertyName, regexCache, DiagnosticIds.InconsistentContextPropertyNaming))
+                var suggested = PropertyNaming.Suggest(
+                    propertyName,
+                    settings.GetNaming(DiagnosticIds.InconsistentContextPropertyNaming));
+                // The ignore pattern comes from the user and can be slow, so only names that would be reported pay for it.
+                if (suggested != propertyName && suggested != "SourceContext" &&
+                    !settings.IsIgnored(propertyName, regexCache, DiagnosticIds.InconsistentContextPropertyNaming))
                 {
-                    var suggested = PropertyNaming.Suggest(
+                    var properties = ImmutableDictionary<string, string?>.Empty
+                        .Add(FixProperties.SuggestedName, suggested);
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        Descriptors.InconsistentContextPropertyNaming,
+                        name.Expression.GetLocation(),
+                        properties,
                         propertyName,
-                        settings.GetNaming(DiagnosticIds.InconsistentContextPropertyNaming));
-                    if (suggested != propertyName && suggested != "SourceContext")
-                    {
-                        var properties = ImmutableDictionary<string, string?>.Empty
-                            .Add(FixProperties.SuggestedName, suggested);
-                        context.ReportDiagnostic(Diagnostic.Create(
-                            Descriptors.InconsistentContextPropertyNaming,
-                            name.Expression.GetLocation(),
-                            properties,
-                            propertyName,
-                            suggested));
-                    }
+                        suggested));
                 }
             }
         }
