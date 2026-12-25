@@ -512,6 +512,24 @@ internal static class AnalyzerTestHost
         }
     }
 
+    /// <summary>Runs Fix All in the document, which can contain errors and calls that have no fix.</summary>
+    public static async Task<string> FixAllAsync(string source, Type codeFixType, string equivalenceKey)
+    {
+        var document = CreateDocument(source, editorConfig: null);
+        var provider = (CodeFixProvider)Activator.CreateInstance(codeFixType)!;
+        var action = await provider.GetFixAllProvider()!.GetFixAsync(new FixAllContext(
+            document,
+            provider,
+            FixAllScope.Document,
+            equivalenceKey,
+            provider.FixableDiagnosticIds,
+            new TestDiagnosticProvider(await GetAnalyzerDiagnosticsAsync(document).ConfigureAwait(false)),
+            CancellationToken.None)).ConfigureAwait(false);
+        var operations = await action!.GetOperationsAsync(CancellationToken.None).ConfigureAwait(false);
+        var changed = operations.OfType<ApplyChangesOperation>().Single().ChangedSolution;
+        return (await changed.GetDocument(document.Id)!.GetTextAsync().ConfigureAwait(false)).ToString();
+    }
+
     private static async Task<Document> ApplyCodeActionAsync(
         Document document,
         Diagnostic diagnostic,

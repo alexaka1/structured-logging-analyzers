@@ -98,6 +98,38 @@ public sealed class PackageAndPerformanceTests
         Assert.Equal(current, File.ReadAllText(notes).TrimEnd(), ignoreLineEndingDifferences: true);
     }
 
+    [Theory]
+    [InlineData(
+        typeof(MoveExceptionArgumentCodeFixProvider),
+        "MoveExceptionArgumentCodeFixProvider",
+        """logger.LogError("Order {OrderId} failed {Error}", id, ex);""",
+        """logger.LogError(ex, "Order {OrderId} failed", id);""")]
+    [InlineData(
+        typeof(ConvertInterpolatedTemplateCodeFixProvider),
+        "ConvertInterpolatedTemplateCodeFixProvider.Leaf",
+        """logger.LogInformation($"Handled order {id}");""",
+        """logger.LogInformation("Handled order {Id}", id);""")]
+    public async Task Fix_all_does_not_bind_the_file_again_for_each_call(
+        Type codeFixType, string equivalenceKey, string call, string expected)
+    {
+        const long maxAllocatedBytes = 250 * 1024 * 1024;
+        await AnalyzerTestHost.FixAllAsync(CreateSource(2, call), codeFixType, equivalenceKey);
+
+        var before = GC.GetTotalAllocatedBytes(precise: true);
+        var updated = await AnalyzerTestHost.FixAllAsync(CreateSource(500, call), codeFixType, equivalenceKey);
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+
+        _output.WriteLine($"{codeFixType.Name} fix-all alloc={allocated}");
+        Assert.Equal(CreateSource(500, expected), updated);
+        Assert.True(allocated < maxAllocatedBytes, $"Fix All allocated {allocated} bytes (limit {maxAllocatedBytes})");
+
+        static string CreateSource(int count, string call) =>
+            "using System; using Microsoft.Extensions.Logging; class C(ILogger logger) {\n" +
+            string.Concat(Enumerable.Range(0, count)
+                .Select(i => $"    void M{i}(int id, Exception ex) {{ {call} }}\n")) +
+            "}";
+    }
+
     [Fact]
     public void Packed_nupkg_has_analyzers_and_no_lib()
     {
