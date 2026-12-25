@@ -59,15 +59,11 @@ An explicit `generated_code = false` opts a file back into analysis.
 ## Code fixes
 
 A fix that checks its result must bind an updated copy of the file. Fix All for
-`AASL0005` and `AASL0007` binds all rewritten calls of a file in one copy
-(`InvocationFixAllProvider`), because `BatchFixer` binds one copy for each
-call. Each call must still get the same answer as on its own:
-
-- When any call in a member does not bind, or the member has errors, the calls
-  of that member bind again in rounds of one call per member. So Fix All stays
-  quadratic for many fixable calls in one member that has errors.
-- When a rewritten call parses differently in the file, it is taken out and
-  checked alone, because it can break the calls after it.
+`AASL0005` and `AASL0007` binds all rewritten calls in one copy, because
+`BatchFixer` binds one copy for each call. Each call must still get the same
+answer as on its own, so a call binds alone when the file has a syntax error,
+when its member has a compiler error or another call there does not bind, or
+when it is inside another rewritten call.
 
 ## Telemetry contract
 

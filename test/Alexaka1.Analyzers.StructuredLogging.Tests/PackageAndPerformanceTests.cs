@@ -36,7 +36,6 @@ public sealed class PackageAndPerformanceTests
     private const long VariableLoggingAllocationDeltaLimitBytes = 15 * 1024 * 1024;
     private const long AttributedMethodsAllocationDeltaLimitBytes = 32 * 1024 * 1024;
     private const long GenericConstructorsAllocationDeltaLimitBytes = 80 * 1024 * 1024;
-    private const long FixAllAllocationLimitBytes = 250 * 1024 * 1024;
     private readonly ITestOutputHelper _output;
 
     public PackageAndPerformanceTests(ITestOutputHelper output)
@@ -100,7 +99,7 @@ public sealed class PackageAndPerformanceTests
     [Theory]
     [InlineData(
         typeof(MoveExceptionArgumentCodeFixProvider),
-        nameof(MoveExceptionArgumentCodeFixProvider),
+        "MoveExceptionArgumentCodeFixProvider",
         """logger.LogError("Order {OrderId} failed {Error}", id, ex);""",
         """logger.LogError(ex, "Order {OrderId} failed", id);""")]
     [InlineData(
@@ -111,34 +110,22 @@ public sealed class PackageAndPerformanceTests
     public async Task Fix_all_does_not_bind_the_file_again_for_each_call(
         Type codeFixType, string equivalenceKey, string call, string expected)
     {
-        await AnalyzerTestHost.FixAllAsync([CreateSource(2, call)], codeFixType, equivalenceKey);
-        var source = CreateSource(500, call);
+        const long maxAllocatedBytes = 250 * 1024 * 1024;
+        await AnalyzerTestHost.FixAllAsync(CreateSource(2, call), codeFixType, equivalenceKey);
 
         var before = GC.GetTotalAllocatedBytes(precise: true);
-        var updated = await AnalyzerTestHost.FixAllAsync([source], codeFixType, equivalenceKey);
+        var updated = await AnalyzerTestHost.FixAllAsync(CreateSource(500, call), codeFixType, equivalenceKey);
         var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
 
         _output.WriteLine($"{codeFixType.Name} fix-all alloc={allocated}");
-        Assert.Equal(CreateSource(500, expected), Assert.Single(updated));
-        Assert.True(allocated < FixAllAllocationLimitBytes,
-            $"Fix All allocated {allocated} bytes (limit {FixAllAllocationLimitBytes})");
+        Assert.Equal(CreateSource(500, expected), updated);
+        Assert.True(allocated < maxAllocatedBytes, $"Fix All allocated {allocated} bytes (limit {maxAllocatedBytes})");
 
-        static string CreateSource(int count, string call)
-        {
-            var builder = new StringBuilder("""
-                                            using System;
-                                            using Microsoft.Extensions.Logging;
-                                            class C(ILogger logger)
-                                            {
-
-                                            """);
-            for (var i = 0; i < count; i++)
-            {
-                builder.AppendLine($"    void M{i}(int id, Exception ex) {{ {call} }}");
-            }
-
-            return builder.Append('}').ToString();
-        }
+        static string CreateSource(int count, string call) =>
+            "using System; using Microsoft.Extensions.Logging; class C(ILogger logger) {\n" +
+            string.Concat(Enumerable.Range(0, count)
+                .Select(i => $"    void M{i}(int id, Exception ex) {{ {call} }}\n")) +
+            "}";
     }
 
     [Fact]
