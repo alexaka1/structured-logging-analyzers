@@ -3,7 +3,6 @@ using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Formatting;
 using Microsoft.CodeAnalysis.Text;
 
 using Alexaka1.Analyzers.StructuredLogging.Mapping;
@@ -106,22 +105,13 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             var moved = MoveException(
                 invocation,
                 arguments[oldArguments.IndexOf(fix.Template.Argument)],
-                arguments[oldArguments.IndexOf(fix.ExceptionArgument)],
-                // The host formats elastic trivia, but not after the text change that removes a hole.
-                isElastic: fix.HoleIndex is null)!;
+                arguments[oldArguments.IndexOf(fix.ExceptionArgument)])!;
             return fix.HoleIndex is null ? moved : moved.WithAdditionalAnnotations(fix.Annotation);
         });
         var updatedDocument = document.WithSyntaxRoot(updatedRoot);
         if (fixes.TrueForAll(fix => fix.HoleIndex is null))
         {
             return updatedDocument;
-        }
-
-        if (fixes.Exists(fix => fix.HoleIndex is null))
-        {
-            updatedDocument = await Formatter.FormatAsync(
-                    updatedDocument, SyntaxAnnotation.ElasticAnnotation, cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
         }
 
         return await RemoveHolesAsync(updatedDocument, fixes, cancellationToken).ConfigureAwait(false);
@@ -210,7 +200,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             return null;
         }
 
-        var moved = MoveException(invocation, template.Argument, exceptionArgument, isElastic: false);
+        var moved = MoveException(invocation, template.Argument, exceptionArgument);
         return moved is null
             ? null
             : new FixCandidate(
@@ -313,8 +303,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
     private static InvocationExpressionSyntax? MoveException(
         InvocationExpressionSyntax invocation,
         ArgumentSyntax templateArgument,
-        ArgumentSyntax exceptionArgument,
-        bool isElastic)
+        ArgumentSyntax exceptionArgument)
     {
         var original = invocation.ArgumentList.Arguments;
         var exceptionIndex = original.IndexOf(exceptionArgument);
@@ -356,9 +345,10 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         nodes.RemoveAt(exceptionIndex);
         separators.RemoveAt(exceptionIndex - 1);
         nodes.Insert(templateIndex, moved);
-        var comma = SyntaxFactory.Token(SyntaxKind.CommaToken)
-            .WithTrailingTrivia(templateLineBreak ?? SyntaxFactory.Space);
-        separators.Insert(templateIndex, isElastic ? comma : comma.WithLeadingTrivia());
+        // No elastic trivia: the host would format it, and could replace the tabs and line endings of the file.
+        separators.Insert(
+            templateIndex,
+            SyntaxFactory.Token(default, SyntaxKind.CommaToken, [templateLineBreak ?? SyntaxFactory.Space]));
 
         return invocation.WithArgumentList(
             invocation.ArgumentList.WithArguments(SyntaxFactory.SeparatedList(nodes, separators)));
