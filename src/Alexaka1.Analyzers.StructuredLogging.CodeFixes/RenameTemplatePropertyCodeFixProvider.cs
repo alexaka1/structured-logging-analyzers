@@ -1,5 +1,4 @@
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.Text;
 
@@ -21,7 +20,7 @@ public sealed class RenameTemplatePropertyCodeFixProvider : CodeFixProvider
             DiagnosticIds.PositionalPropertyUsed,
             DiagnosticIds.DuplicateTemplateProperty);
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override FixAllProvider GetFixAllProvider() => FileFixAllProvider.TextEdits;
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -40,11 +39,11 @@ public sealed class RenameTemplatePropertyCodeFixProvider : CodeFixProvider
                 if (changes is not null)
                 {
                     context.RegisterCodeFix(
-                        CodeAction.Create(
+                        new TextEditAction(
                             $"Rename properties to '{templateNames!.Replace("|", "', '")}'",
-                            async ct => context.Document.WithText(
-                                (await context.Document.GetTextAsync(ct).ConfigureAwait(false)).WithChanges(changes)),
-                            LeafEquivalenceKey),
+                            LeafEquivalenceKey,
+                            context.Document,
+                            changes),
                         diagnostic);
                 }
 
@@ -54,44 +53,30 @@ public sealed class RenameTemplatePropertyCodeFixProvider : CodeFixProvider
             if (!diagnostic.Properties.TryGetValue(FixProperties.SuggestedName, out var suggested) ||
                 string.IsNullOrEmpty(suggested) ||
                 await ResolveNameSpanAsync(context.Document, diagnostic, context.CancellationToken)
-                    .ConfigureAwait(false) is null)
+                    .ConfigureAwait(false) is not { } span)
             {
                 continue;
             }
 
             context.RegisterCodeFix(
-                CodeAction.Create(
+                new TextEditAction(
                     $"Rename property to '{suggested}'",
-                    ct => ApplyAsync(context.Document, diagnostic, suggested!, ct),
-                    LeafEquivalenceKey),
+                    LeafEquivalenceKey,
+                    context.Document,
+                    new TextChange(span, suggested!)),
                 diagnostic);
 
             if (diagnostic.Properties.TryGetValue(FixProperties.QualifiedSuggestedName, out var qualified))
             {
                 context.RegisterCodeFix(
-                    CodeAction.Create(
+                    new TextEditAction(
                         $"Rename property to '{qualified}'",
-                        ct => ApplyAsync(context.Document, diagnostic, qualified!, ct),
-                        QualifiedEquivalenceKey),
+                        QualifiedEquivalenceKey,
+                        context.Document,
+                        new TextChange(span, qualified!)),
                     diagnostic);
             }
         }
-    }
-
-    private static async Task<Document> ApplyAsync(
-        Document document,
-        Diagnostic diagnostic,
-        string suggested,
-        CancellationToken cancellationToken)
-    {
-        var span = await ResolveNameSpanAsync(document, diagnostic, cancellationToken).ConfigureAwait(false);
-        if (span is null)
-        {
-            return document;
-        }
-
-        var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
-        return document.WithText(text.WithChanges(new TextChange(span.Value, suggested)));
     }
 
     private static async Task<TextSpan?> ResolveNameSpanAsync(
