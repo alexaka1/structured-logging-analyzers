@@ -14,6 +14,7 @@ using Alexaka1.Analyzers.StructuredLogging.Tests.Infrastructure;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Diagnostics.Telemetry;
+using Microsoft.CodeAnalysis.Text;
 
 using Xunit;
 
@@ -31,6 +32,7 @@ public sealed class PackageAndPerformanceTests
     private static readonly TimeSpan MaxWallClock = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan MaxAnalyzerExecution = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan MaxFastWarmAnalyzerExecution = TimeSpan.FromMilliseconds(100);
+    private const long FixAllAllocationLimitBytes = 200 * 1024 * 1024;
     private const long UnrelatedAllocationDeltaLimitBytes = 16 * 1024 * 1024;
     private const long LoggingAllocationDeltaLimitBytes = 8 * 1024 * 1024;
     private const long VariableLoggingAllocationDeltaLimitBytes = 15 * 1024 * 1024;
@@ -95,6 +97,38 @@ public sealed class PackageAndPerformanceTests
         File.WriteAllText(generated, maintenance);
         RunDotNet(command);
         Assert.Equal(current, File.ReadAllText(notes).TrimEnd(), ignoreLineEndingDifferences: true);
+    }
+
+    [Theory]
+    [InlineData(
+        typeof(MoveExceptionArgumentCodeFixProvider),
+        "MoveExceptionArgumentCodeFixProvider",
+        """logger.LogError("Order {OrderId} failed {Error}", id, ex);""",
+        """logger.LogError(ex, "Order {OrderId} failed", id);""")]
+    [InlineData(
+        typeof(ConvertInterpolatedTemplateCodeFixProvider),
+        "ConvertInterpolatedTemplateCodeFixProvider.Leaf",
+        """logger.LogInformation($"Handled order {id}");""",
+        """logger.LogInformation("Handled order {Id}", id);""")]
+    public async Task Fix_all_does_not_bind_the_file_again_for_each_call(
+        Type codeFixType, string equivalenceKey, string call, string expected)
+    {
+        const long maxAllocatedBytes = 250 * 1024 * 1024;
+        await AnalyzerTestHost.FixAllAsync(CreateSource(2, call), codeFixType, equivalenceKey);
+
+        var before = GC.GetTotalAllocatedBytes(precise: true);
+        var updated = await AnalyzerTestHost.FixAllAsync(CreateSource(500, call), codeFixType, equivalenceKey);
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+
+        _output.WriteLine($"{codeFixType.Name} fix-all alloc={allocated}");
+        Assert.Equal(CreateSource(500, expected), updated);
+        Assert.True(allocated < maxAllocatedBytes, $"Fix All allocated {allocated} bytes (limit {maxAllocatedBytes})");
+
+        static string CreateSource(int count, string call) =>
+            "using System; using Microsoft.Extensions.Logging; class C(ILogger logger) {\n" +
+            string.Concat(Enumerable.Range(0, count)
+                .Select(i => $"    void M{i}(int id, Exception ex) {{ {call} }}\n")) +
+            "}";
     }
 
     [Fact]
@@ -758,6 +792,33 @@ public sealed class PackageAndPerformanceTests
     }
 
     [Fact]
+    public async Task Move_exception_fix_handles_many_nested_functions()
+    {
+        const long allocationLimitBytes = 100 * 1024 * 1024;
+        await VerifyAsync(1);
+        var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        await VerifyAsync(200);
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+        _output.WriteLine($"move-exception-fix alloc={allocated}");
+        Assert.InRange(allocated, 0, allocationLimitBytes);
+
+        static Task VerifyAsync(int functionCount)
+        {
+            var functions = string.Concat(Enumerable.Range(0, functionCount).Select(i =>
+                $"Func<int, int> f{i} = x => {{ var y = x + {i}; foreach (var c in y.ToString()) y += c; return y; }};\n"));
+
+            string Source(string call) =>
+                $"using System;\nusing Serilog;\n{functions}var ex = new Exception();\n{call}\n";
+
+            return AnalyzerTestHost.VerifyFixAsync(
+                Source("""Log.Error("{A} {Ex}", f0(1), {|AASL0005:ex|});"""),
+                Source("""Log.Error(ex, "{A}", f0(1));"""),
+                "AASL0005",
+                typeof(MoveExceptionArgumentCodeFixProvider));
+        }
+    }
+
+    [Fact]
     public async Task Analyzer_handles_concurrent_multifile_compilation_with_global_using_aliases()
     {
         const string source = /*lang=csharp*/ """
@@ -896,6 +957,53 @@ public sealed class PackageAndPerformanceTests
             AssertTelemetryShape(run.Telemetry);
             Assert.Equal(expected, DiagnosticKeys(run.Diagnostics));
         }
+    }
+
+    [Theory]
+    [InlineData(
+        typeof(RenameTemplatePropertyCodeFixProvider),
+        "RenameTemplatePropertyCodeFixProvider.Leaf",
+        """Log.Information("Handled {orderId}", id);""",
+        """Log.Information("Handled {OrderId}", id);""")]
+    [InlineData(
+        typeof(RemoveTrailingPeriodCodeFixProvider),
+        nameof(RemoveTrailingPeriodCodeFixProvider),
+        """Log.Information("Handled {OrderId}.", id);""",
+        """Log.Information("Handled {OrderId}", id);""")]
+    [InlineData(
+        typeof(AddDestructuringCodeFixProvider),
+        nameof(AddDestructuringCodeFixProvider),
+        """Log.Information("Handled {Order}", new { Id = id });""",
+        """Log.Information("Handled {@Order}", new { Id = id });""")]
+    [InlineData(
+        typeof(RenameContextPropertyCodeFixProvider),
+        nameof(RenameContextPropertyCodeFixProvider),
+        """LogContext.PushProperty("orderId", id);""",
+        """LogContext.PushProperty("OrderId", id);""")]
+    [InlineData(
+        typeof(AddContextDestructuringCodeFixProvider),
+        nameof(AddContextDestructuringCodeFixProvider),
+        """LogContext.PushProperty("Order", new Order());""",
+        """LogContext.PushProperty("Order", new Order(), destructureObjects: true);""")]
+    public async Task Fix_all_does_not_copy_the_file_for_each_fix(
+        Type codeFixType, string equivalenceKey, string call, string expected)
+    {
+        await AnalyzerTestHost.RunFixAllAsync(CreateSource(2, call), codeFixType, equivalenceKey);
+
+        var before = GC.GetTotalAllocatedBytes(precise: true);
+        var updated = await AnalyzerTestHost.RunFixAllAsync(CreateSource(2_000, call), codeFixType, equivalenceKey);
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+
+        _output.WriteLine($"{codeFixType.Name} fix-all alloc={allocated}");
+        Assert.Equal(CreateSource(2_000, expected).ToString(), updated?.ToString());
+        Assert.True(
+            allocated < FixAllAllocationLimitBytes,
+            $"Fix All allocated {allocated} bytes (limit {FixAllAllocationLimitBytes})");
+
+        static SourceText CreateSource(int count, string call) => SourceText.From(
+            "using Serilog; using Serilog.Context; class Order { public int Id { get; set; } } class C {\n" +
+            string.Concat(Enumerable.Range(0, count).Select(i => $"    void M{i}(int id) {{ {call} }}\n")) +
+            "}");
     }
 
     [Fact]

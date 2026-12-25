@@ -1,6 +1,8 @@
 using Alexaka1.Analyzers.StructuredLogging.CodeFixes;
 using Alexaka1.Analyzers.StructuredLogging.Tests.Infrastructure;
 
+using Microsoft.CodeAnalysis.Text;
+
 using Xunit;
 
 namespace Alexaka1.Analyzers.StructuredLogging.Tests.Fixes;
@@ -435,6 +437,32 @@ public sealed class ExceptionArgumentFixTests
                   }
               }
               """;
+    }
+
+    [Theory]
+    [InlineData("\r\n")]
+    [InlineData("\n")]
+    public async Task AASL0005_keeps_tabs_and_line_endings(string lineEnding)
+    {
+        var updated = await AnalyzerTestHost.RunFixAllAsync(
+            SourceText.From(Source("\n\t\t\t\"Failed\",\n\t\t\tex")),
+            typeof(MoveExceptionArgumentCodeFixProvider),
+            nameof(MoveExceptionArgumentCodeFixProvider));
+
+        Assert.Equal(Source("\n\t\t\tex,\n\t\t\t\"Failed\""), updated?.ToString());
+
+        string Source(string arguments) =>
+            $$"""
+                  using System;
+                  using Microsoft.Extensions.Logging;
+                  class C
+                  {
+                      void M(ILogger logger, Exception ex)
+                      {
+                          logger.LogError({{arguments}});
+                      }
+                  }
+                  """.ReplaceLineEndings(lineEnding);
     }
 
     [Fact]

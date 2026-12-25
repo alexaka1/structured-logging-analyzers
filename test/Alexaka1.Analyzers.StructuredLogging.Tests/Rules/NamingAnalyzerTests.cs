@@ -485,6 +485,57 @@ public sealed class NamingAnalyzerTests
     }
 
     [Fact]
+    public Task Ignored_regex_does_not_run_for_compliant_context_property_names()
+    {
+        // The pattern ignores `aaa`, unless matching the expensive name before it has timed out.
+        var expensive = "A" + new string('a', 5_000) + "b";
+        return AnalyzerTestHost.VerifyAsync(
+            $$"""
+              using Serilog;
+              using Serilog.Context;
+              class C
+              {
+                  void M()
+                  {
+                      LogContext.PushProperty("{{expensive}}", 1);
+                      Log.ForContext("{{expensive}}", 1);
+                      LogContext.PushProperty("aaa", 1);
+                      Log.ForContext("aaa", 1);
+                      LogContext.PushProperty({|AASL0010:"bbb"|}, 1);
+                  }
+              }
+              """,
+            editorConfig: "dotnet_code_quality.AASL.ignored_properties_regex = (a+)+$");
+    }
+
+    [Theory]
+    [InlineData("AASL")]
+    [InlineData("AASL0010")]
+    public Task Ignored_regex_applies_to_context_property_names(string scope)
+    {
+        return AnalyzerTestHost.VerifyAsync(
+            /*lang=csharp*/ """
+                            using Serilog;
+                            using Serilog.Context;
+                            class C
+                            {
+                                void M()
+                                {
+                                    LogContext.PushProperty("legacy_id", 1);
+                                    Log.ForContext("legacy_id", 1);
+                                    LogContext.PushProperty({|AASL0010:"user_id"|}, 1);
+                                    Log.ForContext({|AASL0010:"user_id"|}, 1);
+                                    LogContext.PushProperty("UserId", 1);
+                                    LogContext.PushProperty("SourceContext", 1);
+                                    LogContext.PushProperty("source_context", 1);
+                                    LogContext.PushProperty("", 1);
+                                }
+                            }
+                            """,
+            editorConfig: $"dotnet_code_quality.{scope}.ignored_properties_regex = ^legacy");
+    }
+
+    [Fact]
     public Task Camel_case_context_property()
     {
         return AnalyzerTestHost.VerifyAsync(
