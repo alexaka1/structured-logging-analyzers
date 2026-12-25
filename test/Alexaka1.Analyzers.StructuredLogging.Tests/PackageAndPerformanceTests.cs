@@ -739,6 +739,33 @@ public sealed class PackageAndPerformanceTests
     }
 
     [Fact]
+    public async Task Move_exception_fix_handles_many_nested_functions()
+    {
+        const long allocationLimitBytes = 100 * 1024 * 1024;
+        await VerifyAsync(1);
+        var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        await VerifyAsync(200);
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+        _output.WriteLine($"move-exception-fix alloc={allocated}");
+        Assert.InRange(allocated, 0, allocationLimitBytes);
+
+        static Task VerifyAsync(int functionCount)
+        {
+            var functions = string.Concat(Enumerable.Range(0, functionCount).Select(i =>
+                $"Func<int, int> f{i} = x => {{ var y = x + {i}; foreach (var c in y.ToString()) y += c; return y; }};\n"));
+
+            string Source(string call) =>
+                $"using System;\nusing Serilog;\n{functions}var ex = new Exception();\n{call}\n";
+
+            return AnalyzerTestHost.VerifyFixAsync(
+                Source("""Log.Error("{A} {Ex}", f0(1), {|AASL0005:ex|});"""),
+                Source("""Log.Error(ex, "{A}", f0(1));"""),
+                "AASL0005",
+                typeof(MoveExceptionArgumentCodeFixProvider));
+        }
+    }
+
+    [Fact]
     public async Task Analyzer_handles_concurrent_multifile_compilation_with_global_using_aliases()
     {
         const string source = /*lang=csharp*/ """
