@@ -38,17 +38,22 @@ jobs:
           dotnet-version: |
             11.0.x
 
-      - name: Install pnpm and Node.js
-        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
-        with:
-          cache: true
-          install: false
+      - parallel:
+          - name: Install pnpm and Node.js
+            uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+            with:
+              cache: true
+              install: false
 
-      - name: Restore ReSharper CLI
-        run: dotnet tool restore
+          - name: Restore ReSharper CLI
+            run: dotnet tool restore
 
-      - name: Run ReSharper formatter
-        run: node --run fmt
+      - parallel:
+          - name: Format solution
+            run: node --run fmt:solution
+
+          - name: Format build scripts
+            run: node --run fmt:scripts
 
       - name: Verify formatting
         run: |
