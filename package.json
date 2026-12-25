@@ -1,6 +1,6 @@
 {
   "name": "Alexaka1.Analyzers.StructuredLogging",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "scripts": {
     "fmt": "node --run fmt:solution && node --run fmt:scripts",

@@ -1,5 +1,23 @@
 # Alexaka1.Analyzers.StructuredLogging
 
+## 0.3.2
+
+### Patch Changes
+
+- [#230](https://github.com/alexaka1/structured-logging-analyzers/pull/230) [`f9a3562`](https://github.com/alexaka1/structured-logging-analyzers/commit/f9a3562f16cc68ed524f287c60f2087e62409120) Thanks [@alexaka1](https://github.com/alexaka1)! - **A slow `ignored_properties_regex` costs less for `AASL0010`.** The pattern no longer runs for `PushProperty` and `ForContext` names that already follow the naming style. A match timeout on such a name can no longer turn off the pattern for the rest of the compilation.
+
+- [#234](https://github.com/alexaka1/structured-logging-analyzers/pull/234) [`cbe1eae`](https://github.com/alexaka1/structured-logging-analyzers/commit/cbe1eaeeacd0bc68adbced268d08bed64c9192da) Thanks [@alexaka1](https://github.com/alexaka1)! - **Faster `AASL0005` fix in methods with many lambdas.** The light bulb no longer slows down sharply in a long `Program.cs` with many endpoints when the misplaced exception comes after a call, as in `LogError("Failed {Name} {Error}", name.Trim(), ex)`.
+
+- [#231](https://github.com/alexaka1/structured-logging-analyzers/pull/231) [`c0b13fe`](https://github.com/alexaka1/structured-logging-analyzers/commit/c0b13fe23dc35c11e8dc759dc11d9eb4cef3a05e) Thanks [@alexaka1](https://github.com/alexaka1)! - **Faster Fix All for AASL0005 and AASL0007.** The gain grows with the number of fixes in one file. Fix All for AASL0005 also no longer skips some calls that it can fix, or removes an argument from a logging call inside another one.
+
+- [#232](https://github.com/alexaka1/structured-logging-analyzers/pull/232) [`7e6b593`](https://github.com/alexaka1/structured-logging-analyzers/commit/7e6b5938260465a73af2a58d6acfb3dfd06f1dea) Thanks [@alexaka1](https://github.com/alexaka1)! - **Faster `AASL0004` in the editor for large types.** Checking an `ILogger<T>` constructor parameter of another type no longer makes the compiler analyze every method that creates an object. You can notice it in a type with many such methods, or in a partial type split over several files.
+
+- [#235](https://github.com/alexaka1/structured-logging-analyzers/pull/235) [`936320e`](https://github.com/alexaka1/structured-logging-analyzers/commit/936320e2b21d754f7ecf3b0681434c86bfb39d66) Thanks [@alexaka1](https://github.com/alexaka1)! - **Faster Fix All for renames, trailing periods, and destructuring.** Fix All for `AASL0001`, `AASL0002`, `AASL0003`, `AASL0006`, `AASL0008`, `AASL0009`, `AASL0010`, and `AASL0011` now changes each file once. The gain grows with the number of fixes in one file; the fixed code stays the same.
+
+- [#238](https://github.com/alexaka1/structured-logging-analyzers/pull/238) [`b82af0f`](https://github.com/alexaka1/structured-logging-analyzers/commit/b82af0f94c919d231794f96e5c9f18c95b3b23ee) Thanks [@alexaka1](https://github.com/alexaka1)! - **The `AASL0005` fix keeps your tabs and line endings.** When the template had no property for the exception, the fix could replace tabs with spaces, and write an LF line break into a file with CRLF line endings.
+
+- [#233](https://github.com/alexaka1/structured-logging-analyzers/pull/233) [`2436701`](https://github.com/alexaka1/structured-logging-analyzers/commit/2436701f01d5bc241075b70bf6e4c04753c1dc7a) Thanks [@alexaka1](https://github.com/alexaka1)! - **Faster builds for very large `[LoggerMessage]` classes.** The gain shows when a class has thousands of methods with private `const` templates and several of them have diagnostics.
+
 ## 0.3.1
 
 ### Patch Changes
