@@ -13,10 +13,7 @@ internal struct TemplateTarget
     private readonly IMethodSymbol? _method;
     private readonly KnownSymbols? _known;
     private readonly ConcurrentDictionary<ISymbol, bool>? _exclusivityCache;
-
-    private readonly ConcurrentDictionary<INamedTypeSymbol, Dictionary<string, List<SyntaxToken>>>?
-        _identifierTokensByType;
-
+    private readonly ConcurrentDictionary<INamedTypeSymbol, IdentifierTokenIndex>? _identifierTokensByType;
     private readonly ConcurrentDictionary<SyntaxTree, SemanticModel>? _semanticModels;
 
     private string _value;
@@ -47,7 +44,7 @@ internal struct TemplateTarget
         IMethodSymbol method,
         KnownSymbols known,
         ConcurrentDictionary<ISymbol, bool> exclusivityCache,
-        ConcurrentDictionary<INamedTypeSymbol, Dictionary<string, List<SyntaxToken>>> identifierTokensByType,
+        ConcurrentDictionary<INamedTypeSymbol, IdentifierTokenIndex> identifierTokensByType,
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels)
     {
         _value = value;
@@ -69,7 +66,7 @@ internal struct TemplateTarget
         IMethodSymbol method,
         KnownSymbols known,
         ConcurrentDictionary<ISymbol, bool> exclusivityCache,
-        ConcurrentDictionary<INamedTypeSymbol, Dictionary<string, List<SyntaxToken>>> identifierTokensByType,
+        ConcurrentDictionary<INamedTypeSymbol, IdentifierTokenIndex> identifierTokensByType,
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels) =>
         new(
             knownConstantValue ?? string.Empty,
@@ -169,10 +166,7 @@ internal readonly struct ResolvedTemplateSource
     private readonly SemanticModel? _model;
     private readonly ISymbol? _constSymbol;
     private readonly ConcurrentDictionary<ISymbol, bool>? _exclusivityCache;
-
-    private readonly ConcurrentDictionary<INamedTypeSymbol, Dictionary<string, List<SyntaxToken>>>?
-        _identifierTokensByType;
-
+    private readonly ConcurrentDictionary<INamedTypeSymbol, IdentifierTokenIndex>? _identifierTokensByType;
     private readonly ConcurrentDictionary<SyntaxTree, SemanticModel>? _semanticModels;
     private readonly bool _knownAllowRewrite;
 
@@ -187,7 +181,7 @@ internal readonly struct ResolvedTemplateSource
         SemanticModel model,
         ISymbol constSymbol,
         ConcurrentDictionary<ISymbol, bool> exclusivityCache,
-        ConcurrentDictionary<INamedTypeSymbol, Dictionary<string, List<SyntaxToken>>> identifierTokensByType,
+        ConcurrentDictionary<INamedTypeSymbol, IdentifierTokenIndex> identifierTokensByType,
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels)
     {
         Map = map;
@@ -224,7 +218,7 @@ internal static class ConstTemplateMapper
         ExpressionSyntax expression,
         ISymbol loggingMethod,
         ConcurrentDictionary<ISymbol, bool> exclusivityCache,
-        ConcurrentDictionary<INamedTypeSymbol, Dictionary<string, List<SyntaxToken>>> identifierTokensByType,
+        ConcurrentDictionary<INamedTypeSymbol, IdentifierTokenIndex> identifierTokensByType,
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         CancellationToken cancellationToken)
     {
@@ -259,7 +253,7 @@ internal static class ConstTemplateMapper
         SemanticModel model,
         ISymbol constSymbol,
         ConcurrentDictionary<ISymbol, bool> exclusivityCache,
-        ConcurrentDictionary<INamedTypeSymbol, Dictionary<string, List<SyntaxToken>>> identifierTokensByType,
+        ConcurrentDictionary<INamedTypeSymbol, IdentifierTokenIndex> identifierTokensByType,
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         CancellationToken cancellationToken)
     {
@@ -326,13 +320,13 @@ internal static class ConstTemplateMapper
     private static bool IsExclusiveToMethod(
         SemanticModel callerModel,
         ISymbol constSymbol,
-        ConcurrentDictionary<INamedTypeSymbol, Dictionary<string, List<SyntaxToken>>> identifierTokensByType,
+        ConcurrentDictionary<INamedTypeSymbol, IdentifierTokenIndex> identifierTokensByType,
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
         CancellationToken cancellationToken)
     {
-        var identifiers = identifierTokensByType.GetOrAdd(
-            constSymbol.ContainingType,
-            type => IndexIdentifierTokens(type, cancellationToken));
+        var identifiers = identifierTokensByType
+            .GetOrAdd(constSymbol.ContainingType, static _ => new IdentifierTokenIndex())
+            .GetTokens(constSymbol.ContainingType, cancellationToken);
         if (!identifiers.TryGetValue(constSymbol.Name, out var candidates))
         {
             return false;
@@ -387,34 +381,4 @@ internal static class ConstTemplateMapper
         ReferenceEquals(tree, callerModel.SyntaxTree)
             ? callerModel
             : semanticModels.GetOrAdd(tree, t => callerModel.Compilation.GetSemanticModel(t));
-
-    private static Dictionary<string, List<SyntaxToken>> IndexIdentifierTokens(
-        INamedTypeSymbol containingType,
-        CancellationToken cancellationToken)
-    {
-        var tokensByName = new Dictionary<string, List<SyntaxToken>>(StringComparer.Ordinal);
-        foreach (var syntaxRef in containingType.DeclaringSyntaxReferences)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var root = syntaxRef.GetSyntax(cancellationToken);
-            foreach (var token in root.DescendantTokens())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!token.IsKind(SyntaxKind.IdentifierToken))
-                {
-                    continue;
-                }
-
-                if (!tokensByName.TryGetValue(token.ValueText, out var tokens))
-                {
-                    tokens = new List<SyntaxToken>();
-                    tokensByName.Add(token.ValueText, tokens);
-                }
-
-                tokens.Add(token);
-            }
-        }
-
-        return tokensByName;
-    }
 }
