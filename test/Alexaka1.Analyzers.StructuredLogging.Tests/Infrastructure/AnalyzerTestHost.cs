@@ -398,6 +398,39 @@ internal static class AnalyzerTestHost
         Assert.Empty(actions);
     }
 
+    /// <summary>
+    /// Runs Fix All in the document, which can contain errors. Returns null when there is nothing to apply.
+    /// </summary>
+    public static async Task<SourceText?> RunFixAllAsync(
+        SourceText source,
+        Type codeFixType,
+        string? equivalenceKey,
+        string? editorConfig = null,
+        bool useBatchFixer = false,
+        Func<ImmutableArray<Diagnostic>, ImmutableArray<Diagnostic>>? changeDiagnostics = null)
+    {
+        var document = CreateDocument(source.ToString(), editorConfig).WithText(source);
+        var diagnostics = await GetAnalyzerDiagnosticsAsync(document).ConfigureAwait(false);
+        var provider = (CodeFixProvider)Activator.CreateInstance(codeFixType)!;
+        var fixAllProvider = useBatchFixer ? WellKnownFixAllProviders.BatchFixer : provider.GetFixAllProvider()!;
+        var action = await fixAllProvider.GetFixAsync(new FixAllContext(
+            document,
+            provider,
+            FixAllScope.Document,
+            equivalenceKey,
+            provider.FixableDiagnosticIds,
+            new TestDiagnosticProvider(changeDiagnostics?.Invoke(diagnostics) ?? diagnostics),
+            CancellationToken.None)).ConfigureAwait(false);
+        if (action is null)
+        {
+            return null;
+        }
+
+        var operations = await action.GetOperationsAsync(CancellationToken.None).ConfigureAwait(false);
+        var changed = operations.OfType<ApplyChangesOperation>().Single().ChangedSolution;
+        return await changed.GetDocument(document.Id)!.GetTextAsync().ConfigureAwait(false);
+    }
+
     public static async Task VerifyFixAllAsync(
         string markedSource,
         string expectedSource,
@@ -477,6 +510,24 @@ internal static class AnalyzerTestHost
                 Assert.Equal(Normalize(expectedSource), Normalize(secondText.ToString()));
             }
         }
+    }
+
+    /// <summary>Runs Fix All in the document, which can contain errors and calls that have no fix.</summary>
+    public static async Task<string> FixAllAsync(string source, Type codeFixType, string equivalenceKey)
+    {
+        var document = CreateDocument(source, editorConfig: null);
+        var provider = (CodeFixProvider)Activator.CreateInstance(codeFixType)!;
+        var action = await provider.GetFixAllProvider()!.GetFixAsync(new FixAllContext(
+            document,
+            provider,
+            FixAllScope.Document,
+            equivalenceKey,
+            provider.FixableDiagnosticIds,
+            new TestDiagnosticProvider(await GetAnalyzerDiagnosticsAsync(document).ConfigureAwait(false)),
+            CancellationToken.None)).ConfigureAwait(false);
+        var operations = await action!.GetOperationsAsync(CancellationToken.None).ConfigureAwait(false);
+        var changed = operations.OfType<ApplyChangesOperation>().Single().ChangedSolution;
+        return (await changed.GetDocument(document.Id)!.GetTextAsync().ConfigureAwait(false)).ToString();
     }
 
     private static async Task<Document> ApplyCodeActionAsync(

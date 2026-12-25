@@ -1,5 +1,4 @@
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
@@ -16,39 +15,26 @@ public sealed class AddDestructuringCodeFixProvider : CodeFixProvider
         DiagnosticIds.AnonymousObjectMustBeDestructured,
         DiagnosticIds.ComplexObjectShouldBeDestructured);
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override FixAllProvider GetFixAllProvider() => FileFixAllProvider.TextEdits;
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
         foreach (var diagnostic in context.Diagnostics)
         {
             if (await ResolveInsertPositionAsync(context.Document, diagnostic, context.CancellationToken)
-                    .ConfigureAwait(false) is null)
+                    .ConfigureAwait(false) is not { } insertAt)
             {
                 continue;
             }
 
             context.RegisterCodeFix(
-                CodeAction.Create(
+                new TextEditAction(
                     "Add destructuring to property",
-                    ct => ApplyAsync(context.Document, diagnostic, ct),
-                    nameof(AddDestructuringCodeFixProvider)),
+                    nameof(AddDestructuringCodeFixProvider),
+                    context.Document,
+                    new TextChange(new TextSpan(insertAt, 0), "@")),
                 diagnostic);
         }
-    }
-
-    private static async Task<Document> ApplyAsync(Document document, Diagnostic diagnostic,
-        CancellationToken cancellationToken)
-    {
-        var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
-        var insertAt = await ResolveInsertPositionAsync(document, diagnostic, cancellationToken).ConfigureAwait(false);
-        if (insertAt is null)
-        {
-            return document;
-        }
-
-        var updated = text.WithChanges(new TextChange(new TextSpan(insertAt.Value, 0), "@"));
-        return document.WithText(updated);
     }
 
     private static async Task<int?> ResolveInsertPositionAsync(Document document, Diagnostic diagnostic,
