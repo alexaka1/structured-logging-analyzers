@@ -59,6 +59,14 @@ public sealed class FixAllInteractionTests
         """
         logger.LogError(ex, "{Action}", (Action)(() => logger.LogError(ex, "Inner")));
         """)]
+    // The batch fixer removed the last exception of the inner call and did not fix the outer one.
+    [InlineData(
+        """
+        logger.LogError("Outer", (Action)(() => { logger.LogError("{Error}", ex, ex); }), ex);
+        """,
+        """
+        logger.LogError(ex, "Outer", (Action)(() => { logger.LogError(ex, "", ex); }));
+        """)]
     // A call in the exception that moves.
     [InlineData(
         """
