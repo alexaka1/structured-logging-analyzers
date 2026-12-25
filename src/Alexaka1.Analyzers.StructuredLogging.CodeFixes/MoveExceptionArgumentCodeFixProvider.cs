@@ -195,7 +195,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 invocation,
                 template.Argument,
                 exceptionArgument,
-                known))
+                known,
+                cancellationToken))
         {
             return null;
         }
@@ -682,7 +683,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         InvocationExpressionSyntax invocation,
         ArgumentSyntax templateArgument,
         ArgumentSyntax exceptionArgument,
-        KnownSymbols known)
+        KnownSymbols known,
+        CancellationToken cancellationToken)
     {
         var arguments = invocation.ArgumentList.Arguments;
         var templateIndex = arguments.IndexOf(templateArgument);
@@ -723,8 +725,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             // Side effects make the order observable, as does reading a value that a call can change.
             var argumentRunsCode = CodeIn(arguments[i].Expression).Any();
             if ((exceptionRunsCode && argumentRunsCode) ||
-                CanChange(model, exceptionArgument.Expression, arguments[i].Expression, known) ||
-                CanChange(model, arguments[i].Expression, exceptionArgument.Expression, known))
+                CanChange(model, exceptionArgument.Expression, arguments[i].Expression, known, cancellationToken) ||
+                CanChange(model, arguments[i].Expression, exceptionArgument.Expression, known, cancellationToken))
             {
                 return true;
             }
@@ -785,7 +787,8 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         SemanticModel model,
         ExpressionSyntax caller,
         ExpressionSyntax reader,
-        KnownSymbols known)
+        KnownSymbols known,
+        CancellationToken cancellationToken)
     {
         if (!CodeIn(caller).Any(node => !IsExceptionMember(model, node, known)))
         {
@@ -800,7 +803,7 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
                 return true;
             }
 
-            switch (node is IdentifierNameSyntax ? model.GetSymbolInfo(node).Symbol : null)
+            switch (node is IdentifierNameSyntax ? model.GetSymbolInfo(node, cancellationToken).Symbol : null)
             {
                 case IPropertySymbol property
                     when property.Name != "InnerException" || !IsExceptionMember(model, node, known):
@@ -822,17 +825,27 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
             }
         }
 
-        return locals.Count > 0 && IsAssignedByNestedFunction(model, reader, locals);
+        return locals.Count > 0 && IsAssignedByNestedFunction(model, reader, locals, cancellationToken);
     }
 
     private static bool IsAssignedByNestedFunction(
         SemanticModel model,
         ExpressionSyntax expression,
-        HashSet<ISymbol> locals)
+        HashSet<ISymbol> locals,
+        CancellationToken cancellationToken)
     {
         SyntaxNode? member = expression.FirstAncestorOrSelf<MemberDeclarationSyntax>();
         foreach (var node in (member is GlobalStatementSyntax ? member.Parent! : member)?.DescendantNodes() ?? [])
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Each data flow analysis walks the whole member, so skip the functions that cannot assign the locals.
+            if (node is not (AnonymousFunctionExpressionSyntax or QueryExpressionSyntax
+                    or LocalFunctionStatementSyntax) ||
+                (!node.ContainsDiagnostics && !node.DescendantNodes().Any(IsLocal)))
+            {
+                continue;
+            }
+
             var flow = node switch
             {
                 AnonymousFunctionExpressionSyntax or QueryExpressionSyntax =>
@@ -852,6 +865,12 @@ public sealed class MoveExceptionArgumentCodeFixProvider : CodeFixProvider
         }
 
         return false;
+
+        // A name without a symbol, as in unfinished code, can still be one of the locals.
+        bool IsLocal(SyntaxNode node) =>
+            node is IdentifierNameSyntax name &&
+            locals.Any(local => local.Name == name.Identifier.ValueText) &&
+            (model.GetSymbolInfo(name, cancellationToken).Symbol is not { } symbol || locals.Contains(symbol));
     }
 
     // `ex.InnerException`, `ex.GetBaseException()`, and `new TimeoutException()` have no effect on other values.
