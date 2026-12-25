@@ -140,7 +140,7 @@ public sealed class AddContextDestructuringCodeFixProvider : CodeFixProvider
 
             var visited = base.Visit(node);
             return node is InvocationExpressionSyntax invocation && _invocations.Contains(invocation)
-                ? Destructure((InvocationExpressionSyntax)visited!)
+                ? Destructure((InvocationExpressionSyntax)visited)
                 : visited;
         }
     }
