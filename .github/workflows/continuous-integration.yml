@@ -43,6 +43,10 @@ jobs:
             11.0.x
 
       - name: Test
+        env:
+          # On Windows, the default folder is on C:, which is much slower than the
+          # drive that holds the workspace.
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget
         run: >
           dotnet run
           --project test/Alexaka1.Analyzers.StructuredLogging.Tests/Alexaka1.Analyzers.StructuredLogging.Tests.csproj

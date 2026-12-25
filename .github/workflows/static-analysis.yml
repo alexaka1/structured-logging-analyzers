@@ -98,6 +98,8 @@ jobs:
         with:
           sarif_file: artifacts/resharper/inspectcode-normalized.sarif
           category: resharper-inspectcode
+          # The main ruleset waits for the code scanning results.
+          wait-for-processing: false
 
       - name: Run slopwatch
         id: slopwatch
@@ -197,6 +199,8 @@ jobs:
         with:
           sarif_file: artifacts/slopwatch/report.sarif
           category: slopwatch
+          # The main ruleset waits for the code scanning results.
+          wait-for-processing: false
 
       - name: Enforce slopwatch result
         if: ${{ !cancelled() && steps.slopwatch.outcome == 'success' }}

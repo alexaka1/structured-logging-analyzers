@@ -48,7 +48,10 @@ jobs:
             11.0.x
 
       - name: Restore mutato
-        run: dotnet tool restore
+        # The manifest also lists ReSharper, a large download this job doesn't use.
+        run: |
+          jq '.tools |= {mutato}' dotnet-tools.json > "$RUNNER_TEMP/mutato-tools.json"
+          dotnet tool restore --tool-manifest "$RUNNER_TEMP/mutato-tools.json"
 
       - name: Restore mutato history
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
