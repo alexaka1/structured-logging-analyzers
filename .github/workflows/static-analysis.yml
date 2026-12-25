@@ -54,15 +54,16 @@ jobs:
               hashFiles('dotnet-tools.json', '**/*.csproj', '**/*.props', '**/*.targets', '*.slnx')
             }}-
 
-      - name: Restore analysis tools
-        run: dotnet tool restore
+      - parallel:
+          - name: Restore analysis tools
+            run: dotnet tool restore
 
-      - name: Build solution
-        run: >
-          dotnet build
-          Alexaka1.Analyzers.StructuredLogging.slnx
-          -c Release
-          --nologo
+          - name: Build solution
+            run: >
+              dotnet build
+              Alexaka1.Analyzers.StructuredLogging.slnx
+              -c Release
+              --nologo
 
       - name: Run ReSharper InspectCode
         id: resharper
