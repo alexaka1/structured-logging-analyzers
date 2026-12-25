@@ -842,7 +842,7 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             }
 
             if (IsMismatchedCategory(containing, typeArgument) &&
-                !IsPassedToCreatedObject(context, containing, type, typeArgument, semanticModels))
+                !IsPassedToCreatedObject(context, containing, type, typeArgument, semanticModels, usingAliases))
             {
                 (mismatches ??= new List<Location>()).Add(parameter.Type.GetLocation());
             }
@@ -865,7 +865,8 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol containing,
         ITypeSymbol loggerType,
         ITypeSymbol category,
-        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels)
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels,
+        UsingAliasCache usingAliases)
     {
         foreach (var reference in containing.DeclaringSyntaxReferences)
         {
@@ -874,9 +875,14 @@ public sealed class StructuredLoggingAnalyzer : DiagnosticAnalyzer
             foreach (var node in declaration.DescendantNodes(node =>
                          node == declaration || node is not TypeDeclarationSyntax))
             {
-                if (node is BaseObjectCreationExpressionSyntax { ArgumentList.Arguments: { Count: > 0 } arguments } &&
+                // Asking for a type binds the whole method body around it.
+                if (node is BaseObjectCreationExpressionSyntax
+                    {
+                        ArgumentList.Arguments: { Count: > 0 } arguments
+                    } creation &&
+                    SyntaxFilters.CouldCreateType(creation, category.Name, usingAliases, context.CancellationToken) &&
                     SymbolEqualityComparer.Default.Equals(
-                        model.GetTypeInfo(node, context.CancellationToken).Type, category) &&
+                        model.GetTypeInfo(creation, context.CancellationToken).Type, category) &&
                     arguments.Any(argument => SymbolEqualityComparer.Default.Equals(
                         model.GetTypeInfo(argument.Expression, context.CancellationToken).Type, loggerType)))
                 {

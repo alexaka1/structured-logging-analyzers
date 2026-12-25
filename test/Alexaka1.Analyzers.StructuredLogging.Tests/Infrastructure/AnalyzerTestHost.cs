@@ -196,29 +196,37 @@ internal static class AnalyzerTestHost
             allocatedBytes);
     }
 
+    /// <param name="unopenedSources">
+    /// When set, only <paramref name="source" /> is analyzed, like the open document in an editor.
+    /// </param>
     public static async Task<ControlledAnalysisOutcome> AnalyzeAgainstControlAsync(
         string source,
         DiagnosticAnalyzer controlAnalyzer,
+        IReadOnlyList<(string Path, string Text)>? unopenedSources = null,
         CancellationToken cancellationToken = default)
     {
         var analyzer = new StructuredLoggingAnalyzer();
-        var (compilation, _, options) = CreateCompilation(
+        var (compilation, tree, options) = CreateCompilation(
             source,
             editorConfig: null,
             LanguageVersion.Latest,
-            additionalSources: null,
+            unopenedSources,
             references: null,
             sourcePath: null);
+
+        var document = unopenedSources is null ? null : tree;
 
         var control = await AnalyzeCompilationAsync(
             compilation,
             options,
             controlAnalyzer,
+            document,
             cancellationToken).ConfigureAwait(false);
         var outcome = await AnalyzeCompilationAsync(
             compilation,
             options,
             analyzer,
+            document,
             cancellationToken).ConfigureAwait(false);
 
         return new ControlledAnalysisOutcome(outcome, control.AllocatedBytes);
@@ -228,6 +236,7 @@ internal static class AnalyzerTestHost
         Compilation compilation,
         AnalyzerOptions options,
         DiagnosticAnalyzer analyzer,
+        SyntaxTree? document,
         CancellationToken cancellationToken)
     {
         var exceptions = new List<Exception>();
@@ -242,7 +251,12 @@ internal static class AnalyzerTestHost
 
         var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
         var wallClock = Stopwatch.StartNew();
-        var result = await compilationWithAnalyzers.GetAnalysisResultAsync(cancellationToken).ConfigureAwait(false);
+        var result = document is null
+            ? await compilationWithAnalyzers.GetAnalysisResultAsync(cancellationToken).ConfigureAwait(false)
+            : await compilationWithAnalyzers.GetAnalysisResultAsync(
+                compilationWithAnalyzers.Compilation.GetSemanticModel(document),
+                filterSpan: null,
+                cancellationToken).ConfigureAwait(false);
         wallClock.Stop();
         var allocatedBytes = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
 

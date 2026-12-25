@@ -165,15 +165,7 @@ internal static class SyntaxFilters
             for (var j = 0; j < attributes.Count; j++)
             {
                 var nameSyntax = attributes[j].Name;
-                SimpleNameSyntax? simpleName = nameSyntax switch
-                {
-                    SimpleNameSyntax simple => simple,
-                    QualifiedNameSyntax qualified => qualified.Right,
-                    AliasQualifiedNameSyntax aliasQualified => aliasQualified.Name,
-                    _ => null
-                };
-
-                if (simpleName is not IdentifierNameSyntax identifier)
+                if (GetRightmostName(nameSyntax) is not IdentifierNameSyntax identifier)
                 {
                     continue;
                 }
@@ -199,6 +191,33 @@ internal static class SyntaxFilters
 
         return false;
     }
+
+    public static bool CouldCreateType(
+        BaseObjectCreationExpressionSyntax creation,
+        string typeName,
+        UsingAliasCache usingAliases,
+        CancellationToken cancellationToken)
+    {
+        if (creation is not ObjectCreationExpressionSyntax { Type: var type } ||
+            GetRightmostName(type) is not { Identifier.ValueText: var name } ||
+            name == typeName)
+        {
+            return true;
+        }
+
+        // `nint` and `nuint` are identifiers in syntax, but their symbols are named `IntPtr` and `UIntPtr`.
+        return type is IdentifierNameSyntax &&
+               (name is "nint" or "nuint" ||
+                usingAliases.GetAliases(type.SyntaxTree, cancellationToken).Contains(name));
+    }
+
+    private static SimpleNameSyntax? GetRightmostName(TypeSyntax type) => type switch
+    {
+        SimpleNameSyntax simple => simple,
+        QualifiedNameSyntax qualified => qualified.Right,
+        AliasQualifiedNameSyntax aliasQualified => aliasQualified.Name,
+        _ => null
+    };
 
     public static bool CouldBeLoggingInvocation(InvocationExpressionSyntax invocation) =>
         invocation.ArgumentList.Arguments.Count > 0 ||

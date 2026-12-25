@@ -38,6 +38,7 @@ public sealed class PackageAndPerformanceTests
     private const long VariableLoggingAllocationDeltaLimitBytes = 15 * 1024 * 1024;
     private const long AttributedMethodsAllocationDeltaLimitBytes = 32 * 1024 * 1024;
     private const long GenericConstructorsAllocationDeltaLimitBytes = 80 * 1024 * 1024;
+    private const long PartialTypeAllocationDeltaLimitBytes = 8 * 1024 * 1024;
     private readonly ITestOutputHelper _output;
 
     public PackageAndPerformanceTests(ITestOutputHelper output)
@@ -711,6 +712,24 @@ public sealed class PackageAndPerformanceTests
         Assert.Empty(AaslDiagnostics(outcome.Diagnostics));
     }
 
+    // An editor asks for one document. Looking for `new Worker(_logger)` must not bind the method
+    // bodies of the other files that declare the type.
+    [Fact]
+    public async Task Analyzer_does_not_bind_other_files_of_a_partial_type()
+    {
+        var outcome = await RunPerformanceGateAsync(
+            "partial type",
+            """
+            using Microsoft.Extensions.Logging;
+            public class Worker { }
+            public partial class Service { public Service(ILogger<Worker> logger) { } }
+            """,
+            PartialTypeAllocationDeltaLimitBytes,
+            TestContext.Current.CancellationToken,
+            unopenedSources: [("/0/Service.Methods.cs", CreateObjectCreationsSource(400))]);
+        Assert.Equal("AASL0004", Assert.Single(AaslDiagnostics(outcome.Diagnostics)).Id);
+    }
+
     [Fact]
     public async Task Analyzer_registers_no_node_actions_without_logging_references()
     {
@@ -1062,16 +1081,19 @@ public sealed class PackageAndPerformanceTests
         string source,
         long maxAllocationDeltaBytes,
         CancellationToken cancellationToken,
-        TimeSpan? maxAnalyzerExecution = null)
+        TimeSpan? maxAnalyzerExecution = null,
+        IReadOnlyList<(string Path, string Text)>? unopenedSources = null)
     {
         _ = await AnalyzerTestHost.AnalyzeAgainstControlAsync(
             source,
             EmptyAnalyzer.Instance,
-            cancellationToken: cancellationToken);
+            unopenedSources,
+            cancellationToken);
         var measured = await AnalyzerTestHost.AnalyzeAgainstControlAsync(
             source,
             EmptyAnalyzer.Instance,
-            cancellationToken: cancellationToken);
+            unopenedSources,
+            cancellationToken);
         var outcome = measured.Analyzer;
         var executionLimit = maxAnalyzerExecution ?? MaxAnalyzerExecution;
 
@@ -1164,6 +1186,26 @@ public sealed class PackageAndPerformanceTests
                 $"public class C{i} {{ public C{i}(List<int> list, int? number, IEnumerable<string> values) {{ }} }}");
         }
 
+        return builder.ToString();
+    }
+
+    private static string CreateObjectCreationsSource(int methodCount)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("using System.Linq;");
+        builder.AppendLine("public record Item(int Id, string Name);");
+        builder.AppendLine("public partial class Service {");
+        for (var i = 0; i < methodCount; i++)
+        {
+            builder.AppendLine($$"""
+                                 public Item Create{{i}}(int id, Item[] items) {
+                                     var names = items.Where(item => item.Id > id).Select(item => item.Name).ToList();
+                                     return new Item(id + names.Count, names.FirstOrDefault() ?? "none");
+                                 }
+                                 """);
+        }
+
+        builder.AppendLine("}");
         return builder.ToString();
     }
 
